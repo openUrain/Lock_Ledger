@@ -62,7 +62,7 @@ class Relay:
             self.connections.add(conn)
         try:
             conn.request('POST','/api/v1/query',body,{'Content-Type':'application/json',
-                         'Accept-Encoding':'gzip','User-Agent':'LockLedger/1.3.1'})
+                         'Accept-Encoding':'gzip','User-Agent':'LockLedger/1.3.2'})
             response = conn.getresponse()
             if response.status in (429,503):
                 return None

@@ -1,8 +1,8 @@
 # Lock_Ledger
 
-## Lock 账本 1.3.1 正式版
+## Lock 账本 1.3.2 正式版
 
-适用于 Windows 10 / 11 x64。安装 [Windows 正式版](https://download.openurain.com/lock/windows/v1.3.1/LockLedgerSetup-1.3.1.exe) 前请核对 [SHA-256](https://download.openurain.com/lock/windows/v1.3.1/SHA256SUMS.txt)。安装包未签名。首次使用从空账本开始，覆盖安装会先备份已有账本。
+适用于 Windows 10 / 11 x64。安装 `LockLedgerSetup-1.3.2.exe` 前请用随附的 `SHA256SUMS.txt` 核对 SHA-256。安装包未签名。首次使用从空账本开始，覆盖安装会先备份已有账本。
 
 [更新说明](更新说明.md) · [安装、构建与恢复](安装与恢复.md) · [行情服务部署与回退](ops/README.md)
 
