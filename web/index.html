@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lock账本</title>
+<link rel="icon" href="/icon.ico">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="window.css">
+<link rel="stylesheet" href="art.css">
+<link rel="stylesheet" href="menus.css">
+<link rel="stylesheet" href="insights.css">
+<link rel="modulepreload" href="common.js">
+</head>
+<body>
+<aside class="rail" aria-label="主侧栏">
+  <img src="/icon.ico" alt="" class="logo" width="36" height="36" draggable="false">
+  <nav class="tabs" id="tabs" aria-label="账本功能">
+    <button class="tab active" data-tab="stats">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-4m5 4v-7m5 7v-4m5 4V9M3 11l6-6 5 5 7-7m-5 0h5v5"/></svg>
+      盈亏统计
+    </button>
+    <button class="tab" data-tab="inventory">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg>
+      库存管理
+    </button>
+    <button class="tab" data-tab="transactions">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V3l2 1.5L10 3l2 1.5L14 3l2 1.5L18 3l2 1.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3h13v3a2 2 0 0 0 2 2M10 8h3m3 0h.1M10 12h3m3 0h.1"/></svg>
+      交易流水
+    </button>
+    <button class="tab" data-tab="accounts">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.5" cy="7" r="3.5"/><path d="M12 19H3v-1.5c0-2.3 3-4.5 6.5-4.5l2 .2M17.5 10v1.8m0 7.4V21M12 15.5h1.8m7.4 0H23m-9.4-3.9 1.3 1.3m5.2 5.2 1.3 1.3m0-7.8-1.3 1.3m-5.2 5.2-1.3 1.3"/><circle cx="17.5" cy="15.5" r="3.7"/></svg>
+      账号管理
+    </button>
+    <button class="tab" data-tab="earnings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M7 15l4-5 4 3 6-8M16 5h5v5"/></svg>
+      收益统计
+    </button>
+    <button class="tab" data-tab="market">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v18M3 7h4v7H3zM12 2v20M10 10h4v8h-4zM19 3v17M17 6h4v6h-4z"/></svg>
+      市场行情
+    </button>
+    <button class="tab" data-tab="watch">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.9 5.9 6.6 1-4.8 4.6 1.2 6.5-5.9-3.1L6.1 21l1.2-6.5-4.8-4.6 6.6-1Z"/></svg>
+      我的自选
+    </button>
+    <button class="tab" data-tab="holdings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v13H3zM8 7V4h8v3M3 11l9 3 9-3M12 12v4"/></svg>
+      我的持仓
+    </button>
+    <button class="tab" data-tab="events">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0v4l2 3H3l2-3Zm5 10q2 3 4 0"/></svg>
+      预警通知
+    </button>
+    <button class="tab" data-tab="catalog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0"/></svg>
+      外观数据库
+    </button>
+  </nav>
+  <button class="btn-settings" id="btn-settings" title="设置" aria-label="设置">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l.7 2.6 2 .9 2.5-1.2 2 3.5-2 2V14l2 2-2 3.5-2.5-1.2-2 .9L14 22h-4l-.7-2.8-2-.9-2.5 1.2-2-3.5 2-2V9.8l-2-2 2-3.5 2.5 1.2 2-.9Z"/><circle cx="12" cy="12" r="3.3"/></svg>
+    设置
+  </button>
+</aside>
+
+<header class="topbar">
+  <span class="title">Lock账本</span>
+  <div class="overview" id="overview">
+    <div class="stat"><div class="stat-label">总投入</div><div class="stat-value" id="ov-total">0.00</div></div>
+    <div class="stat"><div class="stat-label">已售收入</div><div class="stat-value" id="ov-sold">0.00</div></div>
+    <div class="stat"><div class="stat-label">已扣税</div><div class="stat-value" id="ov-tax">0.00</div></div>
+    <div class="stat"><div class="stat-label">已实现盈亏</div><div class="stat-value" id="ov-profit">0.00</div></div>
+    <div class="stat"><div class="stat-label">库存成本</div><div class="stat-value" id="ov-remain">0.00</div></div>
+  </div>
+  <div class="window-controls desktop-only" role="group" aria-label="窗口操作">
+    <button id="win-min" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16"><path d="M2 8h12"/></svg></button>
+    <button id="win-max" title="最大化" aria-label="最大化">
+      <svg viewBox="0 0 16 16"><rect class="maximize-icon" x="2.5" y="2.5" width="11" height="11" rx="1"/><path class="restore-icon" d="M5.5 5.5V2.5h8v8h-3M2.5 5.5h8v8h-8Z"/></svg>
+    </button>
+    <button id="win-close" title="关闭" aria-label="关闭"><svg viewBox="0 0 16 16"><path d="m3 3 10 10M3 13 13 3"/></svg></button>
+  </div>
+</header>
+
+<main>
+  <!-- 盈亏统计 -->
+  <section class="panel" id="panel-stats">
+    <div class="toolbar">
+      <h1>盈亏统计</h1>
+      <label class="tb-label" for="stats-group">统计维度</label>
+      <select id="stats-group" class="select">
+        <option value="server">服务器</option>
+        <option value="account">账号</option>
+        <option value="item">道具</option>
+      </select>
+    </div>
+    <div class="table-wrap">
+      <table class="table" id="stats-table">
+        <thead><tr>
+          <th>维度</th><th class="num">买入笔数</th><th class="num">总投入</th><th class="num">已售收入</th><th class="num">已实现盈亏</th><th class="num">库存成本</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 库存管理 -->
+  <section class="panel hidden" id="panel-inventory">
+    <div class="inventory-sheet">
+      <div class="toolbar">
+        <h1>库存管理</h1>
+        <div class="tb-right">
+          <button class="btn btn-primary" id="btn-buy">买入</button>
+          <button class="btn btn-danger" id="btn-sell">卖出</button>
+          <button class="btn" id="btn-inv-edit">编辑</button>
+          <div class="menu-wrap">
+            <button class="btn menu-trigger" id="btn-inv-import">导入</button>
+            <div class="dropdown hidden" id="inv-import-menu">
+              <div class="menu-hint">道具名称、账号、区服、单价、库存数量</div>
+              <button class="menu-item" data-mode="replace">全新导入（清空库存和流水）</button>
+              <button class="menu-item" data-mode="merge">合并导入（逐行追加买入）</button>
+            </div>
+          </div>
+          <button class="btn" id="btn-inv-export">导出</button>
+          <button class="btn" id="btn-inv-refresh">刷新</button>
+        </div>
+        <input type="file" id="inv-file" accept=".csv,.xlsx" style="display:none">
+      </div>
+      <div class="filters">
+        <input type="search" id="inv-search" class="input" aria-label="搜索库存" placeholder="道具名、区服或账号">
+        <select aria-label="按账号筛选" id="inv-account" class="select"><option value="">全部账号</option></select>
+        <select aria-label="按区服筛选" id="inv-server" class="select"><option value="">全部区服</option></select>
+      </div>
+      <div class="table-wrap">
+        <table class="table clickable" id="inv-table">
+          <thead><tr>
+            <th id="inv-th-item" class="sortable" title="点击按名称排序">道具名称</th><th id="inv-th-server" class="sortable" title="点击按区服排序">区服</th><th id="inv-th-account" class="sortable" title="点击按账号排序">账号</th><th id="inv-th-price" class="sortable num" title="点击按单价排序">单价</th><th id="inv-th-cost" class="sortable num" title="点击按总价排序">总价</th><th id="inv-th-qty" class="sortable num" title="点击按库存数量排序">库存数量</th><th id="inv-th-remark" class="sortable" title="点击按备注排序">备注</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="batches" aria-labelledby="batches-title">
+      <div class="batch-head">
+        <h2 id="batches-title">买入明细</h2>
+        <span class="batch-rail-title" aria-hidden="true">买入明细</span>
+        <button id="batch-toggle" type="button" aria-expanded="true" aria-controls="batch-info" aria-label="收起买入明细" title="收起买入明细">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
+        </button>
+      </div>
+      <div id="batch-info">
+        <p id="batch-message" role="status">选择一行库存，查看剩余批次。</p>
+        <div id="batch-summary" hidden>
+          <h3 id="batch-name"></h3>
+          <dl class="batch-meta">
+            <div><dt>账号</dt><dd id="batch-account"></dd></div>
+            <div><dt>区服</dt><dd id="batch-server"></dd></div>
+            <div><dt>剩余</dt><dd id="batch-qty"></dd></div>
+            <div><dt>均价</dt><dd id="batch-price"></dd></div>
+          </dl>
+        </div>
+        <div id="batch-list" aria-label="剩余买入批次" role="group" tabindex="-1"></div>
+        <div id="batch-total" hidden><span>库存成本</span><strong id="batch-cost"></strong></div>
+      </div>
+    </aside>
+  </section>
+
+  <!-- 交易流水 -->
+  <section class="panel hidden" id="panel-transactions">
+    <div class="toolbar">
+      <h1>交易流水</h1>
+      <button class="btn" id="btn-tx-refresh">刷新</button>
+      <button class="btn btn-danger" id="btn-tx-del">删除选中</button>
+      <input type="search" aria-label="搜索交易流水" id="tx-search" class="input" placeholder="道具名、区服、账号或备注" style="width:220px">
+      <span class="hint">删除卖出记录会回补库存</span>
+    </div>
+    <div class="table-wrap">
+      <table class="table clickable" id="tx-table">
+        <thead><tr>
+          <th>交易时间</th><th>道具名</th><th>服务器</th><th class="num">买入单价</th><th class="num">税后单价</th><th class="num">数量</th><th class="num">手续费</th><th class="num">收益</th><th class="num">剩余库存</th><th>备注</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 账号管理 -->
+  <section class="panel hidden" id="panel-accounts">
+    <div class="toolbar">
+      <h1>账号管理</h1>
+      <button class="btn btn-primary" id="btn-acc-add">新增账号</button>
+      <button class="btn" id="btn-acc-edit">编辑</button>
+      <button class="btn btn-danger" id="btn-acc-del">删除</button>
+      <div class="menu-wrap">
+        <button class="btn menu-trigger" id="btn-acc-import">导入</button>
+        <div class="dropdown hidden" id="acc-import-menu">
+          <div class="menu-hint">账号、大区、区服、角色、备注（选填）</div>
+          <button class="menu-item" data-mode="replace">全新导入（替换账号表）</button>
+          <button class="menu-item" data-mode="merge">合并导入（更新或新增）</button>
+        </div>
+      </div>
+      <button class="btn" id="btn-acc-export">导出</button>
+      <input type="file" id="acc-file" accept=".csv,.xlsx" style="display:none">
+      <span class="hint">删除账号会保留买入记录，并解除关联。</span>
+    </div>
+    <div class="table-wrap">
+      <table class="table clickable" id="acc-table">
+        <thead><tr>
+          <th>账号ID</th><th>大区</th><th>区服</th><th>角色</th><th>备注</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel hidden research" id="panel-earnings">
+    <div class="toolbar">
+      <h1>收益统计</h1>
+      <div class="periods" id="periods">
+        <button data-period="day">日</button><button data-period="week">周</button>
+        <button data-period="month" aria-pressed="true">月</button><button data-period="quarter">季</button>
+      </div>
+      <div class="period-switch"><button id="earlier" aria-label="上一周期">‹</button>
+        <strong id="period-label"></strong><button id="later" aria-label="下一周期">›</button>
+      </div>
+      <button class="btn" id="period-reset">本月</button>
+    </div>
+    <div id="period-content"></div>
+  </section>
+  <section class="panel hidden research" id="panel-market">
+    <div class="toolbar">
+      <h1>市场行情</h1>
+      <input type="search" class="input lookup" id="market-query" placeholder="搜索外观名称或简称" aria-label="搜索市场行情">
+      <button class="btn btn-primary" id="market-refresh">刷新全部行情</button>
+    </div>
+    <div class="market-note"><span id="market-note"></span><span class="progress-note"></span></div>
+    <div class="table-wrap"><table class="table" id="market-table">
+      <thead><tr><th>外观</th><th class="num">最低挂牌价</th><th class="num">公示数量</th><th class="num">在售数量</th><th class="num">更新时间</th><th class="num">自选</th></tr></thead><tbody></tbody>
+    </table></div>
+  </section>
+  <section class="panel hidden research" id="panel-watch">
+    <div class="toolbar">
+      <h1>我的自选</h1>
+      <input type="search" class="input lookup" id="watch-query" placeholder="搜索外观名称或简称" aria-label="搜索我的自选">
+      
+    </div>
+    <div class="market-note"><span id="watch-note"></span><span class="progress-note"></span></div>
+    <div class="table-wrap"><table class="table" id="watch-table">
+      <thead><tr><th>外观</th><th class="num">最低挂牌价</th><th class="num">爱剑三 30 日参考均价</th><th class="num">预警条件</th><th class="num">管理</th></tr></thead><tbody></tbody>
+    </table></div>
+  </section>
+  <section class="panel hidden research" id="panel-holdings">
+    <div class="toolbar"><h1>我的持仓</h1><span class="fineprint">全区服、全账号 · 仅汇总有报价部分，未扣卖出手续费 · 已核实成交均价暂缺</span></div>
+    <div id="hold-totals"></div>
+    <div class="market-note"><span>点击外观查看批次，选择「查看行情」更新该外观的 30 日参考价</span><span id="hold-freshness"></span></div>
+    <div class="table-wrap"><table class="table" id="holdings-table">
+      <thead><tr><th>外观</th><th class="num">数量</th><th class="num">持仓成本</th><th class="num">挂牌估值</th><th class="num">浮动盈亏</th><th class="num">参考均价估值</th><th class="num">浮动盈亏</th></tr></thead><tbody></tbody>
+    </table></div>
+  </section>
+  <section class="panel hidden research" id="panel-events">
+    <div class="toolbar"><h1>预警通知</h1><button id="mark-seen" class="btn">全部标为已读</button></div>
+    <div class="table-wrap"><table class="table" id="events-table">
+      <thead><tr><th>触发时间</th><th class="num">外观</th><th class="num">触发条件</th><th class="num">触发价格</th></tr></thead><tbody></tbody>
+    </table></div>
+  </section>
+  <section class="panel hidden research" id="panel-catalog">
+    <div class="toolbar"><h1>外观数据库</h1><button class="btn btn-primary" id="catalog-refresh">手动检查更新</button></div>
+    <div id="sync-state"></div>
+  </section>
+</main>
+<dialog class="modal" id="market-dialog" aria-labelledby="detail-heading">
+  <div class="modal-box wide">
+    <header class="modal-head"><h2 id="detail-heading">外观行情</h2><button class="close" data-close="market-dialog" aria-label="关闭">×</button></header>
+    <div class="modal-body">
+      <div id="market-body"></div>
+      <div id="watch-rules" hidden>
+        <h3>价格预警</h3>
+        <div id="rules"></div>
+        <form id="new-rule">
+          <select class="select" name="field" aria-label="价格类型"><option value="low">最低挂牌价</option><option value="average">爱剑三 30 日参考均价</option></select>
+          <select class="select" name="compare" aria-label="比较方式"><option value="lt">低于</option><option value="gt">高于</option></select>
+          <input class="input" name="threshold" aria-label="预警价格" type="number" required step=".01" min=".01" placeholder="价格（元）">
+          <button class="btn btn-primary">添加条件</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- 买入明细模态框 -->
+<dialog class="modal" id="modal-detail" aria-labelledby="detail-title">
+  <div class="modal-box wide">
+    <div class="modal-head">
+      <span id="detail-title">买入明细</span>
+      <button class="close" aria-label="关闭" data-close="modal-detail">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="toolbar">
+        <button class="btn" id="btn-detail-edit">编辑买入</button>
+        <button class="btn btn-danger" id="btn-detail-del">删除买入</button>
+      </div>
+      <div class="table-wrap">
+        <table class="table clickable" id="detail-table">
+          <thead><tr>
+            <th class="num">ID</th><th class="num">单价</th><th class="num">数量</th><th class="num">已售</th><th class="num">剩余</th><th>日期</th><th>账号</th><th>备注</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- 买入模态框 -->
+<dialog class="modal" id="modal-buy" aria-labelledby="buy-title">
+  <div class="modal-box">
+    <div class="modal-head"><span id="buy-title">新增买入</span><button class="close" aria-label="关闭" data-close="modal-buy">×</button></div>
+    <div class="modal-body form">
+      <p id="buy-locked" hidden></p>
+      <label>道具名 <input type="text" id="buy-item" role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-controls="item-list" placeholder="输入名称检索"></label>
+      <div id="item-menu" class="dropdown" popover="manual">
+        <div class="menu-hint item-hint"><span id="item-hint">历史道具</span><button type="button" tabindex="-1" id="item-keep" hidden>保留原名</button></div>
+        <div id="item-list" role="listbox" aria-label="道具名称"></div>
+      </div>
+      <label>单价 <input type="number" id="buy-price" step="any" min="0"></label>
+      <label>数量 <input type="number" id="buy-qty" value="1" min="1"></label>
+      <label>账号
+        <select id="buy-account" class="select"></select>
+      </label>
+      <label>大区
+        <select id="buy-zone" class="select"></select>
+      </label>
+      <label>区服
+        <select id="buy-server" class="select"></select>
+      </label>
+      <label>日期 <input type="date" id="buy-date"></label>
+      <label>备注 <input placeholder="选填" type="text" id="buy-remark"></label>
+      <div class="form-total" id="buy-total">总价：0.00</div>
+      <div class="modal-foot">
+        <button class="btn btn-danger pull-left" id="btn-buy-del" style="display:none">删除买入</button>
+        <button class="btn" data-close="modal-buy">取消</button>
+        <button class="btn btn-primary" id="btn-buy-save">保存买入</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- 卖出模态框 -->
+<dialog class="modal" id="modal-sell" aria-labelledby="sell-title">
+  <div class="modal-box">
+    <div class="modal-head"><span id="sell-title">新增卖出</span><button class="close" aria-label="关闭" data-close="modal-sell">×</button></div>
+    <div class="modal-body form">
+      <div class="sell-info" id="sell-info"></div>
+      <label>卖出单价 <input type="number" id="sell-price" step="0.01" min="0"></label>
+      <label>数量 <input type="number" id="sell-qty" value="1" min="1"></label>
+      <label>日期 <input type="date" id="sell-date"></label>
+      <label class="check"><span>扣税</span><span><input type="checkbox" id="sell-tax"> 扣除 5% 万宝楼手续费</span></label>
+      <label>备注 <input placeholder="选填" type="text" id="sell-remark"></label>
+      <div class="form-total" id="sell-total">金额：0.00</div>
+      <div class="modal-foot">
+        <button class="btn" data-close="modal-sell">取消</button>
+        <button class="btn btn-primary" id="btn-sell-save">确认卖出</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- 账号模态框 -->
+<dialog class="modal" id="modal-account" aria-labelledby="acc-title">
+  <div class="modal-box">
+    <div class="modal-head"><span id="acc-title">新增账号</span><button class="close" aria-label="关闭" data-close="modal-account">×</button></div>
+    <div class="modal-body form">
+      <label>账号ID <input type="text" id="acc-id" placeholder="输入账号 ID"></label>
+      <label>大区
+        <select id="acc-zone" class="select"></select>
+      </label>
+      <label>区服
+        <select id="acc-server" class="select"></select>
+      </label>
+      <label>角色 <input type="text" id="acc-role"></label>
+      <label>备注 <input placeholder="选填" type="text" id="acc-remark"></label>
+      <div class="modal-foot">
+        <button class="btn" data-close="modal-account">取消</button>
+        <button class="btn btn-primary" id="btn-acc-save">保存账号</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- 设置模态框 -->
+<dialog class="modal" id="modal-close" aria-labelledby="close-title" aria-describedby="close-explanation close-remember">
+  <div class="modal-box">
+    <div class="modal-head">
+      <span id="close-title">关闭 Lock账本</span>
+      <button class="close" type="button" id="close-cancel" aria-label="取消关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p id="close-explanation">最小化后，双击托盘图标即可回到账本。</p>
+      <p id="close-remember">将记住这次选择，之后可在「设置」中更改。</p>
+      <div class="modal-foot">
+        <button class="btn" type="button" id="close-exit">退出软件</button>
+        <button class="btn btn-primary" type="button" id="close-tray" autofocus>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 12v3.5A1.5 1.5 0 0 0 4.5 17h11a1.5 1.5 0 0 0 1.5-1.5V12M10 3v9m-4-4 4 4 4-4"/></svg>
+          最小化到托盘
+        </button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<dialog class="modal" id="modal-settings" aria-label="设置"></dialog>
+
+<dialog class="modal" id="modal-import" aria-labelledby="import-title" aria-describedby="import-message">
+  <div class="modal-box wide">
+    <div class="modal-head"><span id="import-title">导入预览</span><button class="close" aria-label="关闭" data-close="modal-import">×</button></div>
+    <div class="modal-body">
+      <p id="import-file"></p>
+      <p id="import-message"></p>
+      <div class="table-wrap"><table class="table" id="preview-table"></table></div>
+      <div class="modal-foot">
+        <button class="btn" id="import-cancel" data-close="modal-import" autofocus>取消</button>
+        <button class="btn btn-primary" id="import-confirm">确认导入</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<dialog class="modal" id="modal-confirm" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <div class="modal-box">
+    <div class="modal-head"><span id="confirm-title"></span></div>
+    <div class="modal-body">
+      <p id="confirm-message"></p>
+      <div class="modal-foot">
+        <button class="btn" data-close="modal-confirm" autofocus>取消</button>
+        <button class="btn btn-destructive" id="confirm-action"></button>
+      </div>
+    </div>
+  </div>
+</dialog>
+<dialog class="modal" id="modal-art" aria-labelledby="art-title">
+  <div class="modal-box">
+    <div class="modal-head">
+      <button type="button" id="art-back" class="art-back" aria-label="返回账号列表" hidden>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg>
+      </button>
+      <span id="art-title">选择图标</span>
+      <button class="close" aria-label="关闭" data-close="modal-art">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="art-overview"></div>
+      <section id="art-chooser">
+        <div class="art-search">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.6"/><path d="m13 13 4 4"/></svg>
+          <input class="input" type="search" id="art-search" autocomplete="off" aria-label="搜索离线图标" placeholder="搜索全名、魔盒简称或图号">
+        </div>
+      </section>
+      <div id="art-caption" role="status" aria-live="polite"></div>
+      <div id="art-list"></div>
+    </div>
+    <div class="art-foot">
+      <span id="art-hint">只更换图片，保留记账名称和金额。</span>
+      <button class="btn" type="button" id="art-reset">恢复自动匹配</button>
+    </div>
+  </div>
+</dialog>
+
+<div id="undo-notice" class="undo-notice" hidden>
+  <span id="undo-fill" aria-hidden="true"></span>
+  <span class="undo-status" role="status" aria-live="polite" aria-atomic="true">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m6.5 10 2.3 2.5 4.8-5"/></svg>
+    <span id="undo-label"></span>
+  </span>
+  <button type="button" id="undo-action" aria-label="撤销上一次修改">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4-4 4 4 4M4 8h8a4.2 4.2 0 0 1 0 8H9"/></svg>
+    撤销
+  </button>
+</div>
+<div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

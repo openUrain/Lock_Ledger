@@ -1,0 +1,102 @@
+/* 道具名始终独立为文字，只有图块打开选图器。 */
+.art-label {
+  display: inline-flex; align-items: center; vertical-align: middle; column-gap: 9px;
+  max-width: 100%; text-align: left;
+}
+.art-label > span { min-width: 0; }
+.item-art {
+  background: transparent; border: 0; padding: 0; border-radius: 6px;
+  display: inline-flex; position: relative; cursor: pointer; flex: none;
+  font: inherit; color: var(--muted); touch-action: manipulation;
+}
+.item-art:hover { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--action-edge); }
+.art-tile, .art-stack {
+  width: var(--art-size, 24px); height: var(--art-size, 24px);
+  display: inline-grid; place-items: center; position: relative; flex: none;
+  border-radius: 21%; color: var(--muted);
+}
+.art-tile { background: var(--panel2); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--control) 56%, transparent); }
+body.light .art-tile { background: #f0f2f5; color: #8893a2; }
+.art-tile img {
+  object-fit: contain; border-radius: inherit;
+  display: block; width: 100%; height: 100%; position: absolute; inset: 0;
+}
+.art-tile img:not([src]) { visibility: hidden; }
+.art-ghost, .art-check, .art-arrow, .art-back svg, .art-search svg {
+  width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.55;
+  stroke-linejoin: round; stroke-linecap: round; fill: none; flex: none;
+}
+.art-ghost { width: 77%; height: 77%; }
+.art-question::after {
+  content: "?"; position: absolute; right: -3px; bottom: -2px;
+  background: var(--nav-selected); color: var(--nav-ink);
+  width: 13px; height: 13px; border-radius: 50%; text-align: center;
+  box-shadow: 0 0 0 1.5px var(--panel); font: 700 11px/13px var(--ui-font);
+}
+.art-stack > .art-tile { width: 82%; height: 82%; position: absolute; }
+.art-stack > :first-child { top: -1px; right: -1px; }
+.art-stack > :last-child { bottom: -1px; left: -1px; box-shadow: 0 0 0 1.6px var(--panel); }
+#batch-name, #detail-title { --art-size: 28px; }
+#detail-title { min-width: 0; margin-right: 12px; }
+#inv-table .art-label { min-width: 94px; }
+.table tbody td:has(> .art-label) { padding-block: 8px; }
+#sell-info .art-label { --art-size: 21px; }
+#item-list .menu-item { gap: 10px; padding: 7px 10px; --art-size: 26px; }
+.item-hint { display: flex; justify-content: space-between; align-items: center; padding-block: 2px 5px; min-height: 32px; }
+#item-keep { background: transparent; font: inherit; color: var(--nav-ink); border: none; cursor: pointer; border-radius: 6px; padding: 5px 8px; margin-right: -8px; }
+#item-keep:hover { background: var(--menu-hover); }
+.suggest-name { min-width: 0; flex: 1; }
+#item-list small { display: block; color: var(--muted); font-size: 11px; line-height: 17px; }
+#item-list .menu-item > small { flex: none; }
+@media (max-width: 1079px) {
+  .table .art-label { column-gap: 6px; --art-size: 22px; }
+}
+
+/* 选图器与账号列表共用一个弹窗，保持灰蓝下拉浮层的留白和圆角。 */
+#modal-art { width: min(468px, 94vw); }
+#modal-art:has(#art-chooser:not([hidden])) { margin-top: max(4.5dvh, calc(50dvh - 305px)); }
+#modal-art .modal-box { width: 100%; max-height: min(680px, 91dvh); }
+#modal-art .modal-head { gap: 9px; }
+#modal-art .modal-body { padding: 18px 20px 14px; min-height: 0; }
+#art-title { flex: 1; }
+#art-overview { display: flex; align-items: center; gap: 12px; --art-size: 38px; margin-bottom: 17px; }
+#modal-art b { font-size: 14px; color: var(--text); font-weight: 600; }
+#art-overview b { font-size: 16px; }
+#art-overview > span:last-child, .art-option > span:nth-child(2) { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+#modal-art small { display: block; font-size: 12px; line-height: 18px; margin-top: 3px; color: var(--muted); }
+.art-search { display: flex; align-items: center; position: relative; }
+.art-search svg { position: absolute; left: 10px; color: var(--muted); pointer-events: none; }
+#art-search { width: 100%; padding-left: 35px; }
+#art-caption { color: var(--muted); font-size: 12px; margin: 15px 1px 8px; }
+#art-list {
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+  padding: 6px; overflow: auto; max-height: min(320px, 45dvh);
+  scrollbar-width: thin; overscroll-behavior: contain;
+}
+.art-option, .art-back, .art-more {
+  border: none; color: var(--ink2); border-radius: 7px; background: transparent;
+  cursor: pointer; font: inherit; text-align: left; display: flex; align-items: center;
+}
+.art-option { gap: 12px; padding: 10px; width: 100%; --art-size: 38px; }
+.art-more { justify-content: center; color: var(--nav-ink); font-size: 13px; padding: 8px; width: 100%; }
+.art-back { justify-content: center; width: 28px; height: 28px; margin-left: -6px; }
+.art-back:hover { background: var(--panel2); }
+.art-option:hover, .art-more:hover { background: var(--menu-hover); }
+.art-option[aria-pressed="true"] { background: var(--nav-selected); color: var(--nav-ink); }
+.art-arrow { color: var(--muted); }
+.art-check { stroke-width: 2; color: var(--nav-ink); }
+.art-empty { color: var(--muted); text-align: center; font-size: 13px; line-height: 1.8; padding: 22px 0; }
+.art-foot {
+  padding: 12px 20px 16px; display: flex; align-items: center; justify-content: space-between;
+  color: var(--muted); font-size: 12px; line-height: 1.6; gap: 14px;
+}
+#art-reset { font-size: 13px; padding-inline: 12px; flex-shrink: 0; }
+#modal-art[aria-busy] .modal-box { pointer-events: none; }
+body:has(dialog[open]) :is(#modal-detail, #modal-sell)[open] > .undo-notice { visibility: visible; }
+@media (max-height: 660px) {
+  #modal-art .modal-body { padding-block: 12px 6px; }
+  #art-overview { margin-bottom: 12px; }
+  #art-caption { margin-top: 10px; }
+  #art-list { max-height: 40dvh; }
+}
+

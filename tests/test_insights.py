@@ -1,0 +1,299 @@
+from datetime import date, timedelta
+from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+import time
+
+import db
+import insights
+from market import Market
+from sources import PublicFeed, Unavailable, WBL
+from test_entries import LedgerCase
+
+
+class Analytics(LedgerCase):
+    def test_calendar_and_zero_fill(self):
+        r = insights.earnings('week','2025-01-01')
+        self.assertEqual((r['start'],r['end']),('2024-12-30','2025-01-05'))
+        self.assertEqual(len(r['points']),7)
+        self.assertEqual(len(insights.earnings('month','2024-02-02')['points']),29)
+        self.assertEqual(list(insights.earnings('quarter','2024-12-02')['points']),
+                         ['2024-10-01','2024-11-01','2024-12-01'])
+        self.assertIsNone(insights.earnings('day')['next'])
+        with self.assertRaises(ValueError):
+            insights.earnings('day',(date.today()+timedelta(days=1)).isoformat())
+
+    def test_period_uses_original_cents_and_sale_date(self):
+        self.buy(self.a, 3, 1.005, '2024-01-03')
+        self.buy(self.b, 4, 3, '2024-02-02')
+        db.sell_fifo('石头','梦江南',4.1,1,'2024-01-31',.05,account_id=self.a)
+        db.sell_fifo('石头','梦江南',2.3,2,'2024-02-01',account_id=self.a)
+        db.sell_fifo('石头','梦江南',1,1,'2024-02-01',.05,account_id=self.b)
+        feb = insights.earnings('month','2024-02-02')
+        self.assertEqual((feb['buyQty'],feb['sellQty'],feb['count']), (4,3,3))
+        self.assertEqual((feb['sold'],feb['fee'],feb['bought']), (560,5,1200))
+        self.assertEqual(feb['profit'], feb['points']['2024-02-01'])
+        q = insights.earnings('quarter','2024-01-01')
+        self.assertEqual(q['profit']/100, db.stats_overview()['profit'])
+        self.assertEqual(q['points']['2024-02-01'],feb['profit'])
+
+
+class MarketTests(LedgerCase):
+    def setUp(self):
+        super().setUp()
+        self.m = Market(db.BASE_DIR)
+        self.addCleanup(self.m.conn.close)
+        self.key = self.m.resolve('狐金')['key']
+
+    def change(self, action, **fields):
+        self.m.change(dict(key=self.key,action=action,**fields))
+
+    def test_valuation_fifo_across_accounts_missing_quotes(self):
+        self.buy(self.a,2,100,name='狐金')
+        self.buy(self.a,1,150,name='狐金')
+        db.add_buy(self.c,'金发·璨月蝶心',200,1,'长安城','2025-12-21')
+        self.buy(self.b,2,300,name='私人外观')
+        db.sell_fifo('狐金','梦江南',130,1,'2026-01-04',.05,account_id=self.a)
+        self.m.store({self.key:dict(low=18000,average=14500)})
+        r = self.m.view('holdings')
+        self.assertEqual(r['totals']['cost'],105000)
+        self.assertEqual(r['totals']['low'],dict(covered=3,cost=45000,value=54000))
+        self.assertEqual(r['totals']['average']['value'],43500)
+        self.assertEqual(sorted(b['cost'] for b in r['rows'][1]['batches']),[10000,15000,20000])
+        self.assertIsNone(r['rows'][0]['low'])
+
+    def test_crossing_and_persistent_history(self):
+        self.change('favorite',enabled=True)
+        self.change('add',field='low',compare='lt',threshold=300)
+        self.change('add',field='average',compare='gt',threshold=500)
+        for price in [300,299,290,None,280,300,299]:
+            self.m.store({self.key:dict(low=price*100 if price else None,average=55500)})
+        self.assertEqual(self.m.status()['unread'],3)
+        self.change('enable',id=1,enabled=False)
+        for price in [40000,28000]:
+            self.m.store({self.key:dict(low=price)})
+        self.assertEqual(self.m.status()['unread'],3)
+        self.change('favorite',enabled=False)
+        self.assertEqual(self.m.view('watch')['rows'],[])
+        self.assertEqual(self.m.conn.execute('SELECT count(*) FROM rules').fetchone()[0],0)
+        m2 = Market(db.BASE_DIR)
+        self.addCleanup(m2.conn.close)
+        self.assertEqual(len(m2.view('events')),3)
+        m2.change(dict(action='seen',id=3))
+        self.assertEqual(m2.status()['unread'],0)
+
+    def test_catalog_failure_is_atomic_and_rename_preserves_watch(self):
+        self.change('favorite',enabled=True)
+        data = {k:v for k,v in self.m.items.items() if not k.startswith('goods_')}
+        previous = data[self.key]
+        data[self.key] = dict(previous,name='改名示例',icon=999997)
+        with patch.object(self.m.feed,'exterior',return_value=data), patch.object(
+                self.m.feed,'icon',side_effect=Unavailable('中断')):
+            with self.assertRaises(Unavailable):
+                self.m.sync(lambda msg:None)
+            self.assertEqual(self.m.items[self.key],previous)
+            data[self.key] = dict(previous,name='改名示例')
+            counts = self.m.sync(lambda msg:None)
+        self.assertEqual(counts['modified'],1)
+        self.assertEqual(self.m.view('watch')['rows'][0]['name'],'改名示例')
+        self.assertEqual(self.m.resolve(previous['name'])['key'],self.key)
+        second = Market(db.BASE_DIR)
+        self.addCleanup(second.conn.close)
+        self.assertEqual(second.resolve(previous['name'])['key'],self.key)
+
+    def test_product_names_are_source_specific(self):
+        for name in ('云旌望捷·衣', '云旌望捷', '策二衣服'):
+            self.assertEqual(self.m.resolve(name)['key'],'part_10520')
+        self.assertNotEqual(self.m.resolve('云旌望捷·披风')['key'],'part_10520')
+        self.assertEqual(self.m.resolve('小饼·喵～')['name'], '小饼·喵~')
+        self.m.apply_snapshot({'云旌望捷':dict(low=800,count=1)},10)
+        self.assertEqual(self.m.quotes()['part_10520']['low'],800)
+        with patch.object(self.m.feed,'publicity_count',return_value=4), patch.object(
+                self.m.feed,'listing',return_value={'low':1000}) as listing, patch.object(
+                self.m.feed,'reference',return_value={'average':1500}) as ref:
+            self.m.detail('part_10520', lambda msg:None)
+            listing.assert_called_once_with('云旌望捷·衣',details=True)
+            ref.assert_called_once_with('云旌望捷')
+        old = self.m.resolve('锦绣明辉(新)')
+        with patch.object(self.m.feed,'listing',side_effect=[dict(count=0),dict(count=2,low=2000)]) as lookup:
+            self.assertEqual(self.m.listing(old, False)['low'],2000)
+            lookup.assert_called_with('锦绣明辉（新）',details=False)
+
+    def test_snapshot_precedence_and_market_duplicates(self):
+        self.m.store({self.key:dict(low=500, quoted=20, average=300)})
+        self.m.apply_snapshot({'金发·璨月蝶心':dict(low=900,count=4),
+                               '新挂牌':dict(low=300,count=1)},10)
+        self.assertEqual(self.m.quotes()[self.key]['low'],500)
+        self.assertEqual(self.m.quotes()[self.m.resolve('新挂牌')['key']]['low'],300)
+        self.m.apply_snapshot({},30,{self.key})
+        self.assertEqual(self.m.quotes()[self.key]['low'],500)
+        rows = self.m.view('market')['rows']
+        self.assertEqual(len(rows),len(set(row['name'] for row in rows)))
+
+    def test_publicity_is_separate_and_older_results_cannot_replace_newer_counts(self):
+        self.change('favorite',enabled=True)
+        self.change('add',field='low',compare='lt',threshold=100)
+        self.m.store({self.key:dict(low=10500, count=2, quoted=20)})
+        self.m.apply_snapshot({'金发·璨月蝶心':7,'只有公示':2}, 10, publicity=True)
+        first=self.m.quotes()[self.key]
+        self.assertEqual((first['low'],first['count'],first['noticeCount']),(10500,2,7))
+        self.assertEqual(self.m.status()['unread'],0)
+        only=self.m.quotes()[self.m.resolve('只有公示')['key']]
+        self.assertEqual(only['noticeCount'],2)
+        self.assertIsNone(only.get('low'))
+        self.m.apply_snapshot({'云旌望捷':3}, 30, publicity=True)
+        self.m.apply_snapshot({'金发·璨月蝶心':1}, 15, publicity=True)
+        self.m.apply_snapshot({'金发·璨月蝶心':dict(low=11000,count=6)},40)
+        quotes=self.m.quotes()
+        self.assertEqual(quotes[self.key]['noticeCount'],0)
+        self.assertEqual(quotes[self.key]['noticeTime'],30)
+        self.assertEqual(quotes[self.key]['count'],6)
+        self.assertEqual(quotes['part_10520']['noticeCount'],3)
+
+    def test_publicity_failure_keeps_prior_count_and_refreshes_listing(self):
+        product=self.m.resolve('狐金')
+        with patch.object(self.m.feed,'publicity_count',side_effect=Unavailable('离线')), patch.object(
+                self.m.feed,'listing',return_value=dict(low=200,count=3,prices=[200,205,215])), patch.object(
+                self.m.feed,'reference',return_value=dict(average=180)):
+            self.assertFalse(self.m.update_publicity(self.key,product))
+            self.assertNotIn('noticeCount',self.m.view('detail',self.key)['rows'][0])
+            self.m.store({self.key:dict(noticeCount=11,noticeTime=50)})
+            self.assertIn('noticeError',self.m.detail(self.key,lambda msg:None))
+        q=self.m.quotes()[self.key]
+        self.assertEqual((q['low'],q['count'],q['noticeCount'],q['noticeTime']),(200,3,11,50))
+
+    def test_publicity_short_name_and_direct_precedence(self):
+        item=self.m.resolve('云旌望捷·衣')
+        with patch.object(self.m.feed,'publicity_count',side_effect=[0,4]) as count:
+            self.assertTrue(self.m.update_publicity(item['key'],item))
+            count.assert_called_with('云旌望捷')
+        self.m.apply_snapshot({'云旌望捷':15},int(time.time()),{item['key']},publicity=True)
+        actual=self.m.quotes()[item['key']]
+        self.assertEqual(actual['noticeCount'],4)
+        self.assertIn('万宝楼',actual['noticeSource'])
+
+    def test_basic_refresh_keeps_two_independent_totals(self):
+        self.change('favorite',enabled=True)
+        name = '金发·璨月蝶心'
+        sale = {name:dict(low=400,count=6),'飞天舞阙礼盒':dict(low=200,count=4)}
+        notices = {name:10,'飞天舞阙礼盒':1}
+        with patch.object(self.m.feed,'publicity_count',return_value=8), patch.object(
+                self.m.feed,'listing',return_value=dict(low=230,count=5)), patch.object(
+                self.m.feed,'market',side_effect=[notices,sale]) as snapshots:
+            self.m.basics(lambda msg:None)
+            self.assertTrue(snapshots.call_args_list[0].kwargs['publicity'])
+            self.assertFalse(snapshots.call_args_list[1].kwargs.get('publicity',False))
+        q=self.m.quotes()
+        self.assertEqual((q[self.key]['noticeCount'],q[self.key]['count'],q[self.key]['low']),(8,5,230))
+        other=q[self.m.resolve('飞天舞阙礼盒')['key']]
+        self.assertEqual((other['noticeCount'],other['count'],other['low']),(1,4,200))
+
+    def test_failed_publicity_snapshot_still_updates_sale_count(self):
+        self.m.store({self.key:dict(noticeCount=4,noticeTime=10)})
+        sale={'金发·璨月蝶心':dict(low=700,count=13)}
+        with patch.object(self.m.feed,'market',side_effect=[Unavailable('离线'),sale]):
+            result=self.m.basics(lambda msg:None)
+        self.assertIn('noticeError',result)
+        data=self.m.quotes()[self.key]
+        self.assertEqual((data['count'],data['noticeCount'],data['noticeTime']),(13,4,10))
+
+    def test_monitored_reference_interval(self):
+        self.change('favorite',enabled=True)
+        self.change('add',field='average',compare='gt',threshold=200)
+        with patch.object(self.m,'start_job') as start:
+            self.m.check_monitored()
+            start.assert_called_once_with('detail', self.key)
+            with self.m.conn as conn:
+                conn.execute('INSERT INTO jobs(id,attempt) VALUES(?,?)',('detail:' + self.key,int(time.time())))
+            self.m.check_monitored()
+            start.assert_called_once()
+            self.change('enable',id=1,enabled=False)
+            with patch('market.stamp',return_value=int(time.time())+4000):
+                self.m.check_monitored()
+            start.assert_called_once()
+
+    def test_single_flight_and_cache(self):
+        release = Event()
+        self.m.store({self.key:dict(low=600)})
+        def pause(*args):
+            release.wait(2)
+            raise Unavailable('离线')
+        with patch.object(self.m,'detail',side_effect=pause):
+            self.assertTrue(self.m.start_job('detail',self.key)['started'])
+            self.assertFalse(self.m.start_job('detail',self.key,manual=True)['started'])
+            release.set()
+            for _ in range(150):
+                if not self.m.status()['busy']:
+                    break
+                time.sleep(.01)
+            self.assertFalse(self.m.status()['busy'])
+            self.assertFalse(self.m.start_job('detail',self.key)['started'])
+            self.assertEqual(self.m.quotes()[self.key]['low'],600)
+
+
+class Sources(LedgerCase):
+    def test_concurrent_identical_page(self):
+        service = PublicFeed()
+        wait, started = Event(), Event()
+        def fake(*args):
+            started.set()
+            wait.wait(2)
+            return 123
+        with patch.object(service,'_read',side_effect=fake) as read, ThreadPoolExecutor(2) as pool:
+            first = pool.submit(service.read, WBL, {'page':1})
+            self.assertTrue(started.wait(1))
+            second = pool.submit(service.read, WBL, {'page':1})
+            time.sleep(.05)
+            wait.set()
+            self.assertEqual(first.result(), second.result())
+            self.assertEqual(read.call_count, 1)
+
+    def test_publicity_totals_use_state_three_only(self):
+        feed=PublicFeed()
+        row=dict(state=3,info='礼盒',single_unit_size=1,remain_unit_count=1)
+        with patch.object(feed,'read',return_value=dict(total_record=32,list=[row]*10)) as read:
+            self.assertEqual(feed.publicity_count('礼盒'),32)
+            self.assertEqual(read.call_args.args[1]['filter[state]'],1)
+        with patch.object(feed,'read',return_value=dict(total_record=0,list=[])):
+            self.assertEqual(feed.publicity_count('礼盒'),0)
+        for value in (dict(row,state=5),dict(row,info='其他'),dict(row,state=4)):
+            with patch.object(feed,'read',return_value=dict(total_record=1,list=[value])):
+                with self.assertRaises(Unavailable):
+                    feed.publicity_count('礼盒')
+
+    def test_publicity_snapshot_counts_distinct_ids_and_rejects_sale_rows(self):
+        feed=PublicFeed()
+        def page(current,ids):
+            return dict(pages=2,total=3,current=current,
+                        records=[dict(wgName='礼盒',tradeStatus=3,recordId=i,priceNum=i) for i in ids])
+        with patch.object(feed,'read',side_effect=[page(1,[1,2]),page(2,[2,3])]) as read:
+            self.assertEqual(feed.market(lambda msg:None,publicity=True),{'礼盒':3})
+            self.assertEqual(read.call_args.args[1]['tradeStatus'],3)
+        mixed=page(1,[2,3])
+        mixed['records'][0]['tradeStatus']=5
+        with patch.object(feed,'read',return_value=mixed):
+            with self.assertRaises(Unavailable):
+                feed.market(lambda msg:None,publicity=True)
+
+    def test_listing_pages_and_duplicate(self):
+        service = PublicFeed()
+        rows = [dict(state=5, info='A', single_unit_size=1, remain_unit_count=1,
+                     single_unit_price=100+i, consignment_id=i) for i in range(11)]
+        def pages():
+            return [dict(list=x, total_record=11, total_page=2, current_page=1)
+                    for x in (rows[:10],rows[10:])]
+        with patch.object(service,'read',side_effect=pages()):
+            self.assertEqual(service.listing('A', details=True)['prices'], list(range(100,111)))
+        rows[-1] = rows[0]
+        with patch.object(service,'read',side_effect=pages()):
+            with self.assertRaises(Unavailable):
+                service.listing('A', details=True)
+
+    def test_snapshot_deduplicates_records(self):
+        service = PublicFeed()
+        def page(current, ids):
+            return dict(pages=2, total=3, current=current,
+                        records=[dict(wgName='A',priceNum=i,recordId=i,tradeStatus=5) for i in ids])
+        with patch.object(service,'read',side_effect=[page(1,[3,4]),page(2,[4,1])]):
+            result = service.market(lambda msg:None)['A']
+        self.assertEqual((result['low'],result['count']), (100,3))

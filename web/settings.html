@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置 · Lock账本</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<div class="prefs">
+  <div class="prefs-bar">
+    <button id="prefs-min" aria-label="最小化"><svg viewBox="0 0 20 20"><path d="M4 10h12"/></svg></button>
+    <button id="prefs-close" aria-label="关闭设置"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
+  </div>
+  <aside>
+    <h1>设置</h1>
+    <nav aria-label="设置分类">
+      <button data-pane="general">
+        <svg viewBox="0 0 24 24"><path d="M9.5 3.8 10 2h4l.5 1.8 2.2 1.3 2-.4 2 3.5-1.4 1.6v4.4l1.4 1.6-2 3.5-2-.4-2.2 1.3L14 22h-4l-.5-1.8-2.2-1.3-2 .4-2-3.5 1.4-1.6V9.8L3.3 8.2l2-3.5 2 .4Z"/><circle cx="12" cy="12" r="3.6"/></svg>通用
+      </button>
+      <button data-pane="appearance">
+        <svg viewBox="0 0 24 24"><path d="M12 22a10 10 0 1 1 10-10c0 3.2-2 4.5-4.8 4.5h-2.4c-1.8 0-2.4 1.3-1.7 2.5.8 1.4.5 3-1.1 3Z"/><g fill="currentColor" stroke="none"><circle cx="7" cy="13" r="1.55"/><circle cx="9" cy="8" r="1.55"/><circle cx="14" cy="7" r="1.55"/><circle cx="17.5" cy="11" r="1.55"/></g></svg>外观
+      </button>
+      <button data-pane="about">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M11 11h1v6m-1.5 0h3M12 7v.4"/></svg>关于
+      </button>
+    </nav>
+  </aside>
+  <div class="prefs-content">
+    <section id="general" hidden>
+      <h2>通用</h2>
+      <h3>关闭主窗口时</h3>
+      <div class="segments close-options" role="group" aria-label="关闭主窗口时">
+        <button data-close-mode="tray">最小化到托盘</button>
+        <button data-close-mode="exit">退出软件</button>
+      </div>
+      <p id="close-hint"></p>
+    </section>
+    <section id="appearance" hidden>
+      <h2>外观</h2>
+      <h3>颜色模式</h3>
+      <div class="segments themes" role="group" aria-label="颜色模式">
+        <button data-theme="light">浅色</button>
+        <button data-theme="dark">深色</button>
+      </div>
+      <div class="pref-heading"><h3>界面字体</h3>
+        <button class="pref-reset" id="reset-fonts">恢复默认</button>
+      </div>
+      <div class="type-row">
+        <div class="segments font-mode" role="group" aria-label="字体模式">
+          <button data-font-mode="unified">统一字体</button>
+          <button data-font-mode="separate">独立字体</button>
+        </div>
+        <select class="select" id="unified" aria-label="统一字体"><option value="">系统默认</option></select>
+      </div>
+      <div class="type-grid">
+        <label>中文<select class="select" id="chinese"><option value="">跟随默认</option></select></label>
+        <label>英文<select class="select" id="latin"><option value="">跟随默认</option></select></label>
+        <label>数字<select class="select" id="digits"><option value="">跟随默认</option></select></label>
+      </div>
+      <div class="type-sample" aria-label="字体预览"><span>梦江南 · 云旌望捷</span><span>Lock Ledger</span><span>1,234.56</span></div>
+      <div class="pref-heading"><h3>盈亏颜色</h3>
+        <button class="pref-reset" id="reset-colors">恢复默认</button>
+      </div>
+      <div class="profit-row"><span>盈利</span><div role="group" aria-label="盈利颜色" id="profit"></div><strong class="pos">+1,280.00</strong></div>
+      <div class="profit-row"><span>亏损</span><div role="group" aria-label="亏损颜色" id="loss"></div><strong class="neg">-360.00</strong></div>
+    </section>
+    <section id="about" hidden>
+      <h2>关于</h2>
+      <div class="about"><img src="/icon.ico" width="64" height="64" alt=""><div>Lock账本<p>版本 1.3.0 · 预览</p></div></div>
+    </section>
+    <p id="prefs-error" role="alert" hidden></p>
+  </div>
+</div>
+<script type="module" src="settings.js"></script>
+</body>
+</html>

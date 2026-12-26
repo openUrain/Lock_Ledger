@@ -1,0 +1,102 @@
+/* 标签和菜单色块共用色板。仅区服名称本身有底色，所在列和选中行维持原样。 */
+[data-tone="sky"]    { --wash: #d9ebfc; --ink: #254e74; --dot: #80b5e2; }
+[data-tone="teal"]   { --wash: #cdf1f1; --ink: #155c61; --dot: #66c5c7; }
+[data-tone="mint"]   { --wash: #dcf0dc; --ink: #2b5936; --dot: #84c58c; }
+[data-tone="gold"]   { --wash: #faf0c8; --ink: #6b5219; --dot: #e6c55c; }
+[data-tone="orange"] { --wash: #fbe3d1; --ink: #804124; --dot: #efa374; }
+[data-tone="rose"]   { --wash: #fbe0e6; --ink: #823c50; --dot: #e795a6; }
+[data-tone="violet"] { --wash: #eae2fb; --ink: #584088; --dot: #b39bdf; }
+body:not(.light) [data-tone="sky"]    { --wash: #273f5a; --ink: #c9e5ff; }
+body:not(.light) [data-tone="teal"]   { --wash: #194248; --ink: #a9eff0; }
+body:not(.light) [data-tone="mint"]   { --wash: #294735; --ink: #bceaca; }
+body:not(.light) [data-tone="gold"]   { --wash: #504321; --ink: #ffe9a4; }
+body:not(.light) [data-tone="orange"] { --wash: #553725; --ink: #ffd4b8; }
+body:not(.light) [data-tone="rose"]   { --wash: #542f41; --ink: #ffc8d5; }
+body:not(.light) [data-tone="violet"] { --wash: #42355d; --ink: #e2d3ff; }
+
+[data-tone="coral"] { --wash: #ffdfd9; --ink: #80352e; --dot: #ef826f; }
+body:not(.light) [data-tone="coral"] { --wash: #582f2c; --ink: #ffc9c0; }
+[data-tone="sand"] { --wash: #efe2cc; --ink: #634124; --dot: #be9869; }
+body:not(.light) [data-tone="sand"] { --wash: #463727; --ink: #f3dbb5; }
+[data-tone="lime"] { --wash: #ebf4c9; --ink: #4a5b13; --dot: #b2cf64; }
+body:not(.light) [data-tone="lime"] { --wash: #3c4720; --ink: #dceda4; }
+[data-tone="jade"] { --wash: #c9efe2; --ink: #155b43; --dot: #49b898; }
+body:not(.light) [data-tone="jade"] { --wash: #184737; --ink: #abf0d9; }
+[data-tone="cyan"] { --wash: #cdeffa; --ink: #14576d; --dot: #59c0dd; }
+body:not(.light) [data-tone="cyan"] { --wash: #1d4251; --ink: #bceeff; }
+[data-tone="blue"] { --wash: #dbe6ff; --ink: #24487e; --dot: #6390e8; }
+body:not(.light) [data-tone="blue"] { --wash: #273b62; --ink: #bcd7ff; }
+[data-tone="indigo"] { --wash: #e2e3fe; --ink: #414681; --dot: #8587d8; }
+body:not(.light) [data-tone="indigo"] { --wash: #33365d; --ink: #cdcfff; }
+[data-tone="orchid"] { --wash: #f2dcf9; --ink: #713282; --dot: #cd88db; }
+body:not(.light) [data-tone="orchid"] { --wash: #502d58; --ink: #f2c9ff; }
+[data-tone="pink"] { --wash: #fce0f1; --ink: #812c63; --dot: #ee94c8; }
+body:not(.light) [data-tone="pink"] { --wash: #552c48; --ink: #ffd2ef; }
+[data-tone="berry"] { --wash: #f5d4df; --ink: #752042; --dot: #cb688e; }
+body:not(.light) [data-tone="berry"] { --wash: #502439; --ink: #ffbcd6; }
+[data-tone="cocoa"] { --wash: #f0dedb; --ink: #6a3d39; --dot: #b98078; }
+body:not(.light) [data-tone="cocoa"] { --wash: #4a302d; --ink: #fcd4cf; }
+[data-tone="slate"] { --wash: #dbe6ef; --ink: #354e69; --dot: #829db4; }
+body:not(.light) [data-tone="slate"] { --wash: #2b3b4c; --ink: #c8e0f6; }
+[data-tone="gray"] { --wash: #e6e7eb; --ink: #474b54; --dot: #a5a8ae; }
+body:not(.light) [data-tone="gray"] { --wash: #393d44; --ink: #ebecf3; }
+
+.table tbody td:has(.server-tag) { padding-block: 8px; }
+#stats-table.by-server tbody tr { cursor: pointer; }
+.server-tag {
+  display: inline-block;
+  line-height: 18px;
+  vertical-align: middle;
+  padding: 4px 9px;
+  max-width: clamp(120px, 16vw, 248px);
+  margin-inline: -5px;
+  border-radius: 7px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: context-menu;
+}
+.server-tag[data-tone] { color: var(--ink); background: var(--wash); }
+.server-tag + .tx-account { padding-left: 4px; }
+
+.context-menu {
+  position: fixed;
+  z-index: 120;
+  inset: auto;
+  margin: 0;
+  width: 182px;
+  max-height: min(382px, calc(100dvh - 24px));
+  user-select: none;
+}
+.context-menu .menu-hint { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.context-menu .menu-item { gap: 10px; }
+.context-menu hr { border: none; height: 1px; margin: 4px 6px; background: var(--border); }
+.context-menu .menu-item:disabled { color: var(--muted); background: transparent; cursor: default; opacity: .62; }
+.context-menu .menu-item.current { background: var(--menu-hover); }
+.context-menu kbd { margin-left: auto; font: 12px/18px var(--ui-font); color: var(--muted); }
+
+.context-menu[data-kind="tags"] {
+  width: 218px;
+  grid-template-columns: repeat(5, 1fr);
+  padding: 9px;
+  gap: 1px;
+}
+.context-menu[data-kind="tags"]:popover-open { display: grid; }
+.context-menu[data-kind="tags"] :is(.menu-hint, hr, button:last-child) { grid-column: 1 / -1; }
+.context-menu[data-kind="tags"] .menu-hint { padding-inline: 8px; }
+.context-menu[data-kind="tags"] button { justify-content: center; }
+.context-menu button[data-tone] { position: relative; padding: 6px; }
+.context-menu button[data-tone] i {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--dot);
+}
+.context-menu button[aria-checked="true"]::after {
+  content: "";
+  position: absolute;
+  width: 5px;
+  height: 11px;
+  border: solid #182433;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}

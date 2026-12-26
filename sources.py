@@ -1,0 +1,293 @@
+"""仅查询公开目录与在售详情。交易账号、批次、备注、手填名称均不作为查询参数。"""
+from concurrent.futures import Future
+from datetime import datetime, timezone, timedelta
+from collections import defaultdict
+from decimal import Decimal, ROUND_HALF_UP
+from io import BytesIO
+import json
+import re
+import threading
+import time
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+BOX = 'https://node.jx3box.com/api/node/v2/exterior/list'
+WBL = 'https://trade-api.seasunwbl.com/api/buyer/goods/list'
+AI = 'https://www.aijx3.cn/api2/'
+CHINA = timezone(timedelta(hours=8))
+
+
+class Unavailable(Exception):
+    pass
+
+
+class PublicFeed:
+    def __init__(self, timeout=12):
+        self.timeout = timeout
+        self.lock = threading.Lock()
+        self.after = {}
+        self.pending = {}
+
+    def read(self, url, params=None, *, post=False, image=False):
+        # 自选优先刷新与详情页可能同时请求同一外观的第一屏。
+        key = (url, json.dumps(params, sort_keys=True), post, image)
+        with self.lock:
+            future = self.pending.get(key)
+            if future is None:
+                self.pending[key] = future = Future()
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            return future.result()
+        try:
+            for attempt in range(3):
+                try:
+                    value = self._read(url, params, post, image)
+                    future.set_result(value)
+                    return value
+                except OSError as exc:
+                    if attempt == 2 or isinstance(exc, HTTPError) and exc.code < 500:
+                        raise
+                    time.sleep(2 ** (attempt + 1))
+        except Exception as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with self.lock:
+                self.pending.pop(key, None)
+
+    def _download(self, url, payload, headers, cap):
+        with urlopen(Request(url, data=payload, headers=headers), timeout=self.timeout) as response:
+            return response.read(cap+1)
+
+    def _read(self, url, params, post, image):
+        host = urlsplit(url).hostname
+        # 同一站点的所有任务共用限速器，包括手动刷新。
+        while True:
+            with self.lock:
+                now = time.monotonic()
+                delay = self.after.get(host, 0) - now
+                if delay <= 0:
+                    self.after[host] = now + (1.05 if host == 'www.aijx3.cn' else .8)
+                    break
+            time.sleep(delay)
+        payload = None
+        headers = {'User-Agent': 'LockLedger/1.3'}
+        if post:
+            payload = json.dumps(params, ensure_ascii=False).encode()
+            headers['Content-Type'] = 'application/json'
+        elif params:
+            url += '?' + urlencode(params)
+        try:
+            cap = 524288 if image else 3_000_000
+            data = self._download(url, payload, headers, cap)
+            if len(data) > cap:
+                raise Unavailable('数据超过预期大小')
+        except HTTPError as exc:
+            if exc.code in (403, 429):
+                with self.lock:
+                    self.after[host] = time.monotonic() + 60
+                raise Unavailable('来源限制访问，请稍后再试') from None
+            raise
+        if image:
+            return data
+        result = json.loads(data)
+        if result.get("code") == "ERROR21046":
+            raise Unavailable("数据源要求缩小查询范围")
+        if str(result.get('code')) != ('1' if url.startswith(WBL) else '0'):
+            raise Unavailable('来源暂不支持此查询')
+        return result['data']
+
+    def exterior(self, progress):
+        result = {}
+        params = {'limit': 100, 'wbl_tradable': 'true'}
+        for page in range(1, 401):
+            data = self.read(BOX, params)
+            if page == 1:
+                total = int(data['total'])
+                if not 0 < total <= 40000:
+                    raise Unavailable('目录条数异常')
+            for row in data['list']:
+                key, name, icon = row['key'], row['name'], row['icon_id']
+                aliases = row['aliases']
+                if (not row['wbl_tradable'] or not re.fullmatch('[a-z]+_[0-9]+', key)
+                        or key in result or not isinstance(name, str) or not name.strip()
+                        or len(name) > 128 or type(icon) is not int or not 0 < icon <= 1000000
+                        or not isinstance(aliases, list)
+                        or not all(isinstance(a, str) and len(a) <= 256 for a in aliases)):
+                    raise Unavailable('目录记录校验失败')
+                result[key] = dict(key=key, name=name, icon=icon, aliases=aliases, kind=key.split('_')[0])
+            progress(f'核对外观 {len(result)} / {total}')
+            if len(result) == total:
+                return result
+            if not data.get('nextCursor') or not data['list']:
+                break
+            params['cursor'] = data['nextCursor']
+        raise Unavailable('目录分页不完整')
+
+    def icon(self, number):
+        from PIL import Image
+        raw = self.read(f'https://icon.jx3box.com/icon/{number}.png', image=True)
+        with Image.open(BytesIO(raw)) as img:
+            if img.format != 'PNG' or max(img.size) > 512:
+                raise Unavailable('图标格式异常')
+            img.verify()
+        with Image.open(BytesIO(raw)) as img:
+            img.load()
+        return raw
+
+    def publicity_count(self, name):
+        """万宝楼筛选 1 返回公示中（商品状态 3）。只读取该外观的公示总数。"""
+        data = self.read(WBL, {'goods_type': 3, 'filter[state]': 1,
+                               'filter[role_appearance]': name, 'page': 1, 'size': 10})
+        total = int(data['total_record'])
+        rows = data['list']
+        if not 0 <= total < 10000 or len(rows) != min(10, total):
+            raise Unavailable('公示数量超出查询范围或分页异常')
+        if any(r['state'] != 3 or r['info'] != name or r['single_unit_size'] != 1
+               or r['remain_unit_count'] != 1 for r in rows):
+            raise Unavailable('公示名称或状态不符')
+        return total
+
+    def listing(self, name, *, details):
+        params = {'goods_type': 3, 'filter[state]': 2, 'filter[role_appearance]': name,
+                  'sort[price]': 1, 'size': 10}
+        offers = {}
+        for page in range(1, 1001):
+            data = self.read(WBL, dict(params, page=page))
+            if page == 1:
+                total = int(data['total_record'])
+                if total >= 10000:
+                    raise Unavailable('挂牌数量超出单项查询范围')
+            if not total and not data['list']:
+                return dict(low=None, count=0, prices=[])
+            # 万宝楼实测翻页后 current_page 仍为 1，以页长、唯一寄售单号和总数核实覆盖。
+            if int(data['total_record']) != total or len(data['list']) != min(10, total - (page-1)*10):
+                raise Unavailable('挂牌分页异常')
+            for row in data['list']:
+                if (row['state'] != 5 or row['info'] != name or row['single_unit_size'] != 1
+                        or row['remain_unit_count'] != 1 or type(row['single_unit_price']) is not int
+                        or row['single_unit_price'] <= 0):
+                    raise Unavailable('挂牌名称或状态不符')
+                offers[row['consignment_id']] = row['single_unit_price']
+            if not details or page >= int(data['total_page']):
+                break
+        if details and len(offers) != total:
+            raise Unavailable('在售列表发生变化，请重新刷新')
+        return dict(low=min(offers.values()), count=total, prices=sorted(offers.values()) if details else [])
+
+    def reference(self, name):
+        """独立的第三方 W 类样本。只取中国时区最近 30 个完整自然日。"""
+        end = datetime.now(CHINA).date()
+        start = end - timedelta(days=30)
+        daily = defaultdict(list)
+        previous = None
+        last = None
+        for page in range(1, 101):
+            data = self.read(AI + 'aijx3-wj/goods/getGoodsPriceRecord',
+                             dict(goodsName=name, current=page, size=100), post=True)
+            if int(data['current']) != page:
+                raise Unavailable('历史记录分页异常')
+            for row in data['records']:
+                day = datetime.fromisoformat(row['tradeTime']).astimezone(CHINA).date()
+                if last and day > last:
+                    raise Unavailable('历史记录顺序变化')
+                last = day
+                if row['sourceType'] == 'W' and row['goodsName'] == name and day < end:
+                    if day < start:
+                        previous = previous or day
+                        if day < previous:
+                            break
+                    daily[day].append(cents(row['price']))
+            # 当首日缺记录时，再取窗口之前最后一个有记录的完整自然日。
+            if (last and last < start and (start in daily or previous and last < previous)) or page >= int(data['pages']):
+                break
+        else:
+            raise Unavailable('历史记录过多')
+        return price_history(daily, end)
+
+    def market(self, progress, *, publicity=False):
+        """分别遍历公示期与在售期，按寄售记录 ID 去重。公示只计件，不参与最低价。"""
+        status = 3 if publicity else 5
+        label = '公示' if publicity else '在售'
+        ranges = [(0, None)]
+        seen, quotes = set(), {}
+        processed = 0
+        while ranges:
+            low, high = ranges.pop()
+            params = dict(tradeStatus=status, size=100, priceMin=low)
+            if high is not None:
+                params['priceMax'] = high
+            before = len(seen)
+            for page in range(1, 102):
+                data = self.read(AI + 'aijx3-wblwg/record/queryByCondition',
+                                 dict(params, current=page), post=True)
+                pages = int(data['pages'])
+                if page == 1:
+                    expected = int(data['total'])
+                if page == 1 and pages > 20 and high != low:
+                    mid = (low + high) // 2 if high is not None else max(100, low * 2)
+                    if mid > 1000000:
+                        raise Unavailable('价格区间异常')
+                    ranges.extend([(mid + 1, high), (low, mid)])
+                    break
+                if int(data['current']) != page or (not data['records'] and page < pages):
+                    raise Unavailable('列表分页不完整')
+                for row in data['records']:
+                    name, price, uid = row['wgName'], cents(row['priceNum']), row['recordId']
+                    if (row['tradeStatus'] != status or not isinstance(name, str) or not name.strip()
+                            or len(name) > 128 or not uid or price % 100
+                            or price < low * 100 or high is not None and price > high * 100):
+                        raise Unavailable(f'{label}列表字段异常')
+                    if uid in seen:
+                        continue
+                    seen.add(uid)
+                    if publicity:
+                        quotes[name] = quotes.get(name, 0) + 1
+                    else:
+                        quote = quotes.setdefault(name, dict(low=price, count=0, goods=row.get('goodsId')))
+                        quote['count'] += 1
+                        quote['low'] = min(price, quote['low'])
+                processed += 1
+                progress(f'已核对 {len(seen):,} 条{label}记录 · {len(quotes):,} 种外观')
+                if page >= pages:
+                    if len(seen) - before < expected - max(2, expected // 100):
+                        raise Unavailable(f'{label}数据变动较大，已保留上次快照')
+                    break
+                if processed >= 2500:
+                    raise Unavailable('数据量超出预期')
+            else:
+                raise Unavailable('分区过大，未完成刷新')
+        if not quotes:
+            raise Unavailable(f'未取得完整{label}列表')
+        return quotes
+
+
+def price_history(daily, end):
+    """每日均价按分四舍五入，沿用值仅为画图使用，不参与统计和预警。"""
+    def mean(values):
+        return int((Decimal(sum(values)) / len(values)).to_integral_value(rounding=ROUND_HALF_UP))
+    start = end - timedelta(days=30)
+    prior = max((d for d, values in daily.items() if d < start and values), default=None)
+    last = mean(daily[prior]) if prior else None
+    prices, trend = [], []
+    for i in range(30):
+        day = start + timedelta(days=i)
+        values = daily.get(day, ())
+        if values:
+            last = mean(values)
+            prior = day
+            prices.extend(values)
+        trend.append(dict(day=day.isoformat(), price=last, samples=len(values),
+                          sourceDay=prior.isoformat() if prior else None))
+    return dict(average=mean(prices) if prices else None, high=max(prices, default=None),
+                bottom=min(prices, default=None), samples=len(prices), trend=trend)
+
+
+def cents(value):
+    amount = Decimal(str(value)) * 100
+    if not amount.is_finite() or amount <= 0 or amount > 10**12 or amount != int(amount):
+        raise Unavailable('报价精度异常')
+    return int(amount)

@@ -1,0 +1,335 @@
+/* F 版共用窗口。滚动只发生在表格、批次列表和对话框内。 */
+html:not(.desktop) .desktop-only { display: none; }
+body {
+  --rail: 78px;
+  --gutter: 24px;
+  --bar: 56px;
+  --detail: 240px;
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
+}
+.rail, .topbar { user-select: none; }
+.rail {
+  grid-row: 1 / -1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: var(--chrome);
+  border-right: 1px solid var(--border);
+  padding: 10px 6px 14px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.logo { object-fit: contain; margin: 0 auto 26px; flex-shrink: 0; }
+.tabs { display: grid; gap: 5px; width: 100%; }
+.tab, .btn-settings {
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 17px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink2);
+  cursor: pointer;
+  min-height: 56px;
+  width: 100%;
+}
+.btn-settings { margin-top: auto; flex-shrink: 0; }
+.rail svg, .topbar svg, #batch-toggle svg {
+  width: 20px; height: 20px;
+  fill: none; stroke: currentColor; stroke-width: 1.75;
+  stroke-linejoin: round; stroke-linecap: round;
+  flex: none;
+}
+.tab:hover, .btn-settings:hover, #batch-toggle:hover { color: var(--text); background: var(--hover); }
+.tab.active { font-weight: 600; background: var(--nav-selected); color: var(--nav-ink); }
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding-inline: var(--gutter);
+  min-height: var(--bar);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.desktop .topbar { padding-right: 0; }
+.native-drag .topbar { -webkit-app-region: drag; app-region: drag; }
+.native-drag .topbar button, .native-drag .window-controls,
+.native-drag:has(dialog[open]) .topbar { -webkit-app-region: no-drag; app-region: no-drag; }
+.title { font: 700 20px/1.25 var(--ui-font); white-space: nowrap; }
+.overview { flex: 1; display: flex; justify-content: space-between; align-items: center; min-width: 0; }
+.stat {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+.stat + .stat::before {
+  content: ""; width: 1px; height: 16px;
+  position: absolute; left: 0; top: calc(50% - 8px);
+  background: var(--control);
+}
+.stat-label { font-size: 12px; color: var(--muted); }
+.stat-value { font: 600 18px/1.35 var(--ui-font); font-variant-numeric: tabular-nums; }
+
+
+.window-controls { flex: none; align-self: stretch; display: flex; }
+.window-controls button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  background: transparent;
+  border: 0;
+  color: var(--ink2);
+}
+.window-controls svg { width: 16px; height: 16px; stroke-width: 1.25; stroke-linecap: butt; }
+.window-controls button:hover { background: var(--panel2); color: var(--text); }
+.window-controls button:focus-visible { outline-offset: -4px; }
+#win-close:hover { background: #c42b38; color: white; }
+.maximized .maximize-icon, html:not(.maximized) .restore-icon { display: none; }
+
+main { min-height: 0; min-width: 0; }
+main > .panel, .inventory-sheet {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  height: 100%;
+  padding: 16px var(--gutter) 14px;
+}
+main .table-wrap { flex: 1 1 auto; min-height: 0; scroll-padding-top: 44px; }
+main .toolbar, .filters, .tb-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+main .toolbar, .filters, main .pagination { flex: none; }
+main .toolbar { min-height: 36px; margin-bottom: 12px; }
+h1 { margin-right: auto; font-size: 19px; line-height: 28px; font-weight: 600; }
+#panel-inventory { padding: 0; flex-direction: row; }
+.inventory-sheet { flex: 1; padding-right: 16px; }
+.filters { margin-bottom: 10px; }
+#inv-search { width: min(260px, 38%); }
+.filters .select { min-width: 100px; max-width: 23%; }
+#btn-inv-import { margin-left: 8px; }
+
+/* 宽度、标题和箭头共用同一进度。仅手动改变开合时过渡，恢复偏好和换行保持静止。 */
+@property --batch-open {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+.batches {
+  --batch-open: 1;
+  --batch-pad: 16px;
+  --batch-time: 220ms;
+  position: relative;
+  overflow: clip;
+  flex: none;
+  width: calc(40px + (var(--detail) - 40px) * var(--batch-open));
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--chrome);
+  padding: 16px var(--batch-pad);
+  display: flex;
+  flex-direction: column;
+}
+.batches.collapsed { --batch-open: 0; }
+.batches.collapsed #batch-info { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .batches.manual { transition: --batch-open var(--batch-time) cubic-bezier(.32, 0, .2, 1); }
+  .batches.manual #batch-info { transition: visibility var(--batch-time); }
+}
+.batch-head, #batch-total:not([hidden]) {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 8px; color: var(--muted);
+}
+.batch-head { height: 28px; flex: none; white-space: nowrap; }
+.batch-head h2, .batch-rail-title, #batch-total span { font-size: 13px; font-weight: 500; }
+.batch-rail-title { display: none; }
+#batch-toggle {
+  border: 0; color: var(--ink2); background: transparent;
+  width: 28px; height: 28px; display: grid; place-items: center;
+  border-radius: 7px; cursor: pointer; margin-right: -4px;
+}
+#batch-toggle svg {
+  width: 16px; height: 16px;
+  transform: rotate(calc(180deg * (1 - var(--batch-open))));
+}
+#batch-info {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding-top: 14px;
+  opacity: clamp(0, (var(--batch-open) - .16) * 2, 1);
+}
+@media (width > 840px) {
+  /* 内容维持展开时的排版，外壳裁切滑出的部分，防止卡片和金额逐帧折行。 */
+  #batch-info { width: calc(var(--detail) - 2 * var(--batch-pad) - 1px); }
+  #batches-title { opacity: clamp(0, (var(--batch-open) - .28) * 3, 1); }
+  .batch-rail-title {
+    display: block; position: absolute; top: 52px; right: 0;
+    writing-mode: vertical-rl; letter-spacing: .1em; line-height: 39px;
+    pointer-events: none; opacity: clamp(0, 1 - 5 * var(--batch-open), 1);
+  }
+  #batch-toggle {
+    position: absolute; top: 16px; margin: 0;
+    right: calc(6px + (var(--batch-pad) - 10px) * var(--batch-open));
+  }
+}
+#batch-message { order: 1; color: var(--muted); font-size: 13px; line-height: 1.8; }
+#batch-summary { border-bottom: 1px solid var(--line); padding-bottom: 12px; max-height: 44%; overflow: auto; flex-shrink: 0; }
+#batch-name { font-size: 16px; font-weight: 600; line-height: 1.5; margin-bottom: 12px; overflow-wrap: anywhere; }
+.batch-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.batch-meta div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.batch-meta.wide { grid-template-columns: minmax(0,1fr); gap: 5px; }
+.batch-meta.wide dd { min-width: 0; }
+.batch-meta dt { flex: none; color: var(--muted); }
+.batch-meta dd, .batch-card strong, #batch-cost { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#batch-list {
+  order: 2; min-height: 0; overflow: auto; flex: 1;
+  margin: -4px; padding: 4px; scrollbar-width: thin;
+}
+/* 只在慢查询时显示两条静态灰线，收起时由 batch-info 统一隐藏。 */
+#batch-list.waiting:empty {
+  display: block;
+  min-height: 48px;
+}
+#batch-list.waiting:empty::before, #batch-list.waiting:empty::after {
+  content: "";
+  display: block;
+  width: min(48%, 104px);
+  height: 8px;
+  margin: 9px 0;
+  border-radius: 4px;
+  background: var(--line);
+}
+#batch-list.waiting:empty::after { width: min(80%, 174px); }
+.batch-card {
+  display: block;
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 11px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  cursor: pointer;
+}
+.batch-card + .batch-card { margin-top: 8px; }
+.batch-card:hover { background: var(--hover); border-color: var(--action-edge); }
+.batch-card:active { background: var(--selection); }
+.batch-card time { font: 12px/1.5 var(--ui-font); color: var(--muted); }
+.batch-card .batch-body { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; margin-top: 6px; color: var(--muted); }
+.batch-card strong { font-weight: 500; color: var(--text); }
+#batch-total { order: 4; border-top: 1px solid var(--line); padding-top: 12px; flex-wrap: wrap; }
+#batch-cost { color: var(--text); font: 600 17px var(--ui-font); }
+#batch-list-pages { order: 3; gap: 5px; margin: 0; }
+#batch-list-pages .page-controls { gap: 2px; }
+#batch-list-pages button { min-width: 25px; padding-inline: 5px; height: 28px; }
+
+.resize-edge { position: fixed; z-index: 35; }
+.maximized .resize-edge { display: none; }
+.resize-edge.n, .resize-edge.s { left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
+.resize-edge.e, .resize-edge.w { top: 8px; bottom: 8px; width: 4px; cursor: ew-resize; }
+.resize-edge.n { top: 0; }
+.resize-edge.s { bottom: 0; }
+.resize-edge.e { right: 0; }
+.resize-edge.w { left: 0; }
+.resize-edge.nw, .resize-edge.ne, .resize-edge.se, .resize-edge.sw { width: 8px; height: 8px; }
+.resize-edge.nw { top: 0; left: 0; cursor: nwse-resize; }
+.resize-edge.ne { top: 0; right: 0; cursor: nesw-resize; }
+.resize-edge.se { bottom: 0; right: 0; cursor: nwse-resize; }
+.resize-edge.sw { bottom: 0; left: 0; cursor: nesw-resize; }
+
+#modal-close .modal-box { width: 408px; }
+#modal-close .modal-body { line-height: 1.65; }
+#close-remember { margin-top: 5px; color: var(--muted); font-size: 13px; }
+#modal-close .modal-foot { margin-top: 18px; padding-top: 16px; }
+#close-tray { display: inline-flex; align-items: center; gap: 7px; }
+#close-tray svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round;
+}
+/* 小屏优先保留左右工具位置。统计过长时在每组内折成上下两行。 */
+.overview.stacked .stat { flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.overview.stacked .stat-value { font-size: 15px; max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: center; }
+@media (max-width: 1199px) {
+  body { --gutter: 16px; --rail: 72px; --detail: 224px; }
+  .title { font-size: 18px; }
+  .topbar { gap: 10px; }
+  .stat { gap: 6px; padding-inline: 6px; }
+  .stat-value { font-size: 16px; }
+  .batches { --batch-pad: 12px; }
+  .window-controls button { width: 40px; }
+  .toolbar .btn { padding-inline: 11px; }
+  .inventory-sheet { padding-right: 12px; }
+  .table :is(thead th, tbody td) { padding-inline: 10px; }
+}
+@media (max-width: 1079px) {
+  .stat { flex-direction: column; align-items: center; gap: 2px; }
+  .stat-value { font-size: 15px; }
+  #inv-table :is(th,td) { padding-inline: 7px; }
+  #inv-table :is(th,td):first-child { padding-inline-start: 10px; }
+  #inv-table :is(th,td):last-child { padding-inline-end: 10px; }
+}
+@media (max-width: 920px) {
+  body { --rail: 64px; --gutter: 12px; }
+  .rail { padding-inline: 4px; }
+  .window-controls button { width: 36px; }
+  .stat { padding-inline: 4px; }
+  .tb-right { gap: 6px; }
+  #btn-inv-import { margin-left: 0; }
+  .filters .select { min-width: 90px; max-width: 29%; }
+}
+@media (max-width: 840px) {
+  .topbar { flex-wrap: wrap; gap: 4px 10px; padding-block: 6px; }
+  .overview { order: 2; flex: 1 0 100%; flex-wrap: wrap; gap: 4px; }
+  .window-controls { margin-left: auto; height: 32px; }
+  #panel-inventory { flex-direction: column; }
+  .inventory-sheet { padding-block: 10px; }
+  .filters, main .toolbar { margin-bottom: 8px; }
+  .batches {
+    border: none; border-top: 1px solid var(--border); width: 100%; padding: 7px 12px;
+    max-height: calc(43px + (36% - 43px) * var(--batch-open));
+  }
+  #batch-toggle svg { transform: rotate(calc(180deg * var(--batch-open) - 90deg)); }
+  #batch-info { flex: 0 1 auto; gap: 8px; padding-top: 6px; overflow: auto; }
+  #batch-info > * { flex: none; }
+  #batch-summary { max-height: none; overflow: visible; padding-bottom: 6px; }
+  #batch-name { margin-bottom: 6px; }
+  .batch-meta { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 5px; }
+  #batch-list { flex: none; display: flex; gap: 8px; }
+  #batch-list:empty { display: none; }
+  .batch-card { flex: 0 0 202px; }
+  .batch-card + .batch-card { margin-top: 0; }
+}
+@media (max-width: 600px) {
+  body { --gutter: 9px; --rail: 60px; }
+  .logo { width: 32px; height: 32px; margin-bottom: 14px; }
+  .stat { padding-inline: 2px; }
+  .stat-value, .overview.stacked .stat-value { font-size: 13px; }
+  .stat + .stat::before { display: none; }
+  .stat:nth-child(4), .stat:last-child { flex-basis: 46%; }
+  .stat:nth-child(-n+3) { flex-basis: 28%; }
+  main, .panel, .inventory-sheet { overflow: auto; }
+  main .table-wrap { min-height: 125px; }
+  .toolbar .btn { padding-inline: 7px; font-size: 13px; }
+  .filters .select { max-width: calc(50% - 4px); flex: 1 1 90px; }
+  #inv-search { width: 100%; }
+  h1 { font-size: 17px; }
+}

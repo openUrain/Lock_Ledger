@@ -1,0 +1,97 @@
+"""自然周期报表和未卖出批次。所有汇总均使用整数分。"""
+from datetime import date, timedelta
+import db
+
+
+def bounds(period, day):
+    if period == 'day':
+        return day, day + timedelta(days=1)
+    if period == 'week':
+        start = day - timedelta(days=day.weekday())
+        return start, start + timedelta(days=7)
+    months = {'month': 1, 'quarter': 3}.get(period)
+    if months is None:
+        raise ValueError('请选择日、周、月或季。')
+    start = day.replace(day=1, month=(day.month - 1) // months * months + 1)
+    year, month = divmod(start.month - 1 + months, 12)
+    return start, date(start.year + year, month + 1, 1)
+
+
+def earnings(period, anchor=None):
+    today = date.today()
+    day = date.fromisoformat(anchor) if anchor else today
+    start, stop = bounds(period, day)
+    if start > today:
+        raise ValueError('无法查看未来周期。')
+    step = 'month' if period == 'quarter' else 'day'
+    points = {}
+    cursor = start
+    while cursor < stop:
+        points[cursor.isoformat()] = 0
+        cursor = bounds(step, cursor)[1]
+    span = start.isoformat(), stop.isoformat()
+    with db.transaction(write=False) as conn:
+        buys = conn.execute("""
+            SELECT COUNT(*), COALESCE(SUM(amount(price,qty)),0), COALESCE(SUM(qty),0)
+            FROM buys WHERE buy_date >= ? AND buy_date < ?
+        """, span).fetchone()
+        # 在累计成本分摊后才筛选日期，跨周期卖出仍与原流水逐分一致。
+        sales = conn.execute(db.SALE_ENTRIES + """
+            SELECT sale_date, COUNT(*), SUM(gross_cents), SUM(qty), SUM(fee_cents),
+                   SUM(gross_cents-fee_cents-cost_cents)
+            FROM entries WHERE sale_date >= ? AND sale_date < ? GROUP BY sale_date
+        """, span).fetchall()
+    for sold, _, _, _, _, profit in sales:
+        key = sold[:7] + '-01' if step == 'month' else sold[:10]
+        if key in points:
+            points[key] += profit
+    return dict(start=span[0], end=(stop - timedelta(days=1)).isoformat(),
+                previous=(start - timedelta(days=1)).isoformat() if start.year > 1 else None,
+                next=span[1] if stop <= today else None, points=points, profit=sum(points.values()),
+                bought=buys[1], buyQty=buys[2], sold=sum(s[2] for s in sales),
+                sellQty=sum(s[3] for s in sales), fee=sum(s[4] for s in sales),
+                count=buys[0] + sum(s[1] for s in sales))
+
+
+def positions(resolve):
+    groups = {}
+    rows = db.fetch(db._BATCHES + """
+        SELECT id, item, acc, server, buy_date, price, qty AS original,
+               qty-sold_qty AS qty, buy_total-sold_cost AS cost
+        FROM batches WHERE qty>sold_qty ORDER BY buy_date,id
+    """)
+    for row in rows:
+        entry = resolve(row['item'])
+        key = entry['key'] if entry else None
+        group = groups.setdefault(key or ('custom', row['item']), dict(
+            name=entry['name'] if entry else row['item'], key=key,
+            icon=entry['icon'] if entry else None, qty=0, cost=0, batches=[]))
+        batch = dict(row)
+        group['qty'] += batch['qty']
+        group['cost'] += batch['cost']
+        group['batches'].append(batch)
+    return sorted(groups.values(), key=lambda g: -g['cost'])
+
+
+def valuations(groups, quotes):
+    totals = dict(qty=sum(g['qty'] for g in groups), cost=sum(g['cost'] for g in groups))
+    for field in ('low', 'average'):
+        value = covered = cost = 0
+        times = []
+        for group in groups:
+            quote = quotes.get(group['key'], {})
+            rate = quote.get(field)
+            instant = quote.get('quoted' if field == 'low' else 'referenceTime')
+            if rate is not None and instant:
+                times.append(instant)
+            for row in [*group['batches'], group]:
+                row[field] = None if rate is None else row['qty'] * rate
+            if rate is not None:
+                value += group[field]
+                cost += group['cost']
+                covered += group['qty']
+        if times:
+            totals[field + 'Oldest'] = min(times)
+        # 缺价部分不产生虚构亏损。仅按有报价的那部分成本算盈亏。
+        totals[field] = dict(value=value if covered else None, covered=covered, cost=cost)
+    return dict(totals=totals, rows=groups)
