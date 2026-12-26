@@ -21,16 +21,70 @@ with m.conn as conn:
     conn.execute('INSERT INTO jobs(id,attempt,success) VALUES(?,?,?)', ('detail:' + key,now,now))
 today = date.today()
 days = calendar.monthrange(today.year,today.month)[1]
+
+def check_earnings(p):
+    controls = p.locator('#periods button, #earlier, #period-label, #later, #period-reset')
+    def positions():
+        assert p.locator('#period-label').evaluate('e => e.scrollWidth <= e.clientWidth')
+        return controls.evaluate_all('''items => items.map(e => {
+            const {x, y, width, height} = e.getBoundingClientRect();
+            return [x, y, width, height];
+        })''')
+
+    cells = p.locator('.trend-cell')
+    panel = p.locator('.earnings-popover')
+    expect(cells).to_have_count(days)
+    initial = positions()
+    for period, count in [('week',7),('day',1),('quarter',3),('month',days)]:
+        p.click('[data-period='+period+']')
+        expect(cells).to_have_count(count)
+        expect(p.locator('#later')).to_be_disabled()
+        assert positions() == initial
+        expect(panel).to_be_hidden()
+        box = p.locator('.trend').bounding_box()
+        for i, fx, fy in [(0,.2,.1), (0,.7,.6), (count-1,.95,.96)]:
+            cell = cells.nth(i)
+            stamp, profit = cell.get_attribute('aria-label').split('　')
+            assert len(stamp) == (7 if period == 'quarter' else 10)
+            x = box['x'] + box['width'] * (i + fx) / count
+            y = box['y'] + box['height'] * fy
+            p.mouse.move(x,y)
+            expect(panel).to_be_visible()
+            expect(panel.locator('time')).to_have_text(stamp.replace('-', '/'))
+            expect(panel.locator('strong')).to_have_text(profit)
+            assert panel.locator('strong').evaluate('e => getComputedStyle(e).color') == \
+                cell.locator('.trend-bar').evaluate('e => getComputedStyle(e).color')
+            rect = panel.bounding_box()
+            assert box['x'] <= rect['x'] and rect['x'] + rect['width'] <= box['x'] + box['width'] + 1
+            assert box['y'] <= rect['y'] and rect['y'] + rect['height'] <= box['y'] + box['height'] + 1
+            if fx == .95:
+                assert rect['x'] + rect['width'] < x
+            else:
+                assert rect['x'] > x
+                if fx == .2:
+                    first = rect
+                else:
+                    assert rect['x'] > first['x'] and rect['y'] > first['y']
+        p.mouse.move(1,1)
+        expect(panel).to_be_hidden()
+        if period == 'week':
+            cells.first.press('ArrowRight')
+            expect(cells.nth(1)).to_be_focused()
+            expect(panel.locator('time')).to_have_attribute('datetime', cells.nth(1).get_attribute('aria-label')[:10])
+            p.keyboard.press('Escape')
+            expect(panel).to_be_hidden()
+        p.click('#earlier')
+        expect(p.locator('#later')).to_be_enabled()
+        assert positions() == initial
+        p.click('#later')
+        expect(p.locator('#later')).to_be_disabled()
+        assert positions() == initial
+
+
 with browser(False) as p:
     go(p,'earnings')
     snap(p,'period')
-    for period,count in [('week',7),('day',1),('quarter',3),('month',days)]:
-        p.click('[data-period='+period+']')
-        expect(p.locator('.trend-cell')).to_have_count(count)
-        expect(p.locator('#later')).to_be_disabled()
-    p.click('#earlier')
-    expect(p.locator('#later')).to_be_enabled()
-    p.click('#later')
+    check_earnings(p)
     go(p,'market')
     expect(p.locator('#market-table thead th')).to_have_text(
         ['外观','最低挂牌价','公示数量','在售数量','更新时间','自选'])
@@ -113,6 +167,8 @@ with browser(False) as p:
         if tab=='market':
             p.fill('#market-query','')
             assert p.locator('#market-table').evaluate('t => t.clientWidth <= t.parentElement.clientWidth')
+        if tab=='earnings':
+            check_earnings(p)
         snap(p,'small-'+tab)
         assert p.evaluate('() => document.documentElement.scrollWidth <= window.innerWidth')
     print(OUT)

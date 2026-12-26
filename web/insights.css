@@ -23,12 +23,16 @@
 }
 .periods button, .period-switch button {
   border: 0; border-radius: 6px; color: var(--ink2); background: transparent;
-  font-size: 14px; height: 29px; padding: 0 17px; cursor: pointer;
+  font-size: 14px; height: 29px; width: 48px; padding: 0; cursor: pointer;
 }
 .periods button:hover, .period-switch button:enabled:hover { background: var(--hover); }
 .periods [aria-pressed=true] { background: var(--nav-selected); color: var(--nav-ink); font-weight: 600; }
-.period-switch strong { font-weight: 500; min-width: 128px; text-align: center; margin-inline: 6px; }
-.period-switch button { font-size: 22px; padding: 0 10px; line-height: 22px; }
+/* 按最长的跨年周区间预留空间，切换周期时各按钮保持原位。 */
+.period-switch strong {
+  width: max(12em, 23ch); font-weight: 500; text-align: center; white-space: nowrap;
+}
+.period-switch button { width: 32px; font-size: 22px; line-height: 22px; }
+#period-reset { width: 62px; padding-inline: 8px; }
 .period-switch button:disabled { opacity: .32; cursor: default; }
 #period-content {
   display: flex; flex: 1; flex-direction: column; gap: 16px; min-height: 0; overflow: auto;
@@ -50,12 +54,12 @@
 }
 .curve { min-height: 245px; display: flex; flex-direction: column; flex: 1; padding: 20px 25px 43px; }
 .curve-head { display: flex; justify-content: space-between; margin-bottom: 30px; }
-#read-point { color: var(--ink2); font-size: 13px; }
-.trend { position: relative; display: flex; margin: 0 0 0 92px; flex: 1; }
+.curve-head span { color: var(--ink2); font-size: 13px; }
+.trend { position: relative; display: flex; margin-left: 92px; flex: 1; cursor: crosshair; user-select: none; }
 .guide { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--control); pointer-events: none; }
 .guide i { transform: translate(-100%, -50%); padding-right: 14px; font: 12px var(--ui-font); position: absolute; color: var(--muted); }
 .trend-cell { flex: 1; position: relative; display: flex; justify-content: center; border-radius: 4px; }
-.trend-cell:hover, .trend-cell:focus { background: color-mix(in srgb, var(--action) 11%, transparent); }
+.trend-cell:hover, .trend-cell:focus-visible { background: color-mix(in srgb, var(--action) 11%, transparent); }
 .trend-bar { width: min(58%, 64px); border-radius: 4px 4px 0 0; position: absolute; background: currentColor; min-height: 2px; }
 .trend-bar.neg { border-radius: 0 0 4px 4px; }
 .trend-bar.neutral { opacity: .4; }
@@ -108,18 +112,19 @@
 .history-legend.carried::before { border-top-style: dashed; }
 .history-canvas { position: relative; margin-top: 6px; }
 .history-plot { display: block; width: 100%; cursor: crosshair; user-select: none; touch-action: pan-y; }
-.price-popover:not([hidden]) {
+.chart-popover:not([hidden]) {
   position: absolute; z-index: 2; pointer-events: none; user-select: none;
   display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 5px 18px;
   padding: 10px 13px; min-width: 154px; border: 1px solid var(--control);
   border-radius: 7px; background: var(--panel); color: var(--text);
   font-size: 13px; line-height: 1.35; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.price-popover time, .price-popover small { grid-column: 1 / -1; }
-.price-popover time { font-size: 13px; font-weight: 600; }
-.price-popover span { color: var(--muted); font-size: 12px; }
-.price-popover strong, .price-popover b { text-align: right; font-weight: 600; }
-.price-popover strong { color: var(--accent2); font-size: 15px; }
+.chart-popover time, .price-popover small { grid-column: 1 / -1; }
+.chart-popover time { font-size: 13px; font-weight: 600; }
+.chart-popover span { color: var(--muted); font-size: 12px; }
+.chart-popover strong, .price-popover b { text-align: right; font-weight: 600; }
+.chart-popover strong { font-size: 15px; }
+.price-popover strong { color: var(--accent2); }
 .price-popover small { border-top: 1px solid var(--line); padding-top: 4px; }
 .history-plot:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
 .price-axis { stroke: var(--border); stroke-dasharray: 4 4; }

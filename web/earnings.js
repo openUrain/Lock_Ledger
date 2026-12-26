@@ -1,5 +1,6 @@
 import { $, api, fmt, fmtProfit, toast } from './common.js';
 import { profitClass } from './appearance.js';
+import { positionPopover } from './trend.js';
 
 let period = 'month';
 let anchor;
@@ -35,15 +36,56 @@ function graph(points) {
     return '<span class="guide" style="top:' + (25*i) + '%"><i>' + money(value) + '</i></span>';
   }).join('');
   const bars = Object.entries(points).map(([day, value], i) => {
-    const info = (period === 'quarter' ? day.slice(0, 7) : day) + '　' + fmtProfit(value / 100) + ' 元';
     const style = 'top:' + Math.min(y(value), y(0)) + '%;height:' + Math.abs(y(value) - y(0)) + '%';
-    return '<div class="trend-cell" tabindex="0" aria-label="' + info + '">' +
+    return '<div class="trend-cell" tabindex="0">' +
       '<span class="trend-bar ' + profitClass(value) + '" style="' + style + '"></span>' +
       '<small>' + tick(day, i) + '</small></div>';
   }).join('');
   return '<div class="curve"><div class="curve-head"><h2>收益趋势</h2>' +
-    '<span id="read-point" aria-live="polite">单位　元</span></div>' +
-    '<div class="trend">' + guides + bars + '</div></div>';
+    '<span>单位　元</span></div><div class="trend">' + guides + bars +
+    '<output class="chart-popover earnings-popover" aria-hidden="true" hidden>' +
+    '<time></time><span>实际收益</span><strong></strong></output></div></div>';
+}
+
+function bindGraph(points) {
+  const chart = $('period-content').querySelector('.trend');
+  const cells = chart.querySelectorAll('.trend-cell');
+  const panel = chart.querySelector('output');
+  const date = panel.querySelector('time');
+  const amount = panel.querySelector('strong');
+  let active;
+  const hide = () => { panel.hidden = true; active = null; };
+  chart.onpointerleave = chart.onpointercancel = hide;
+  Object.entries(points).forEach(([day, value], i) => {
+    const cell = cells[i];
+    const stamp = period === 'quarter' ? day.slice(0, 7) : day;
+    const profit = fmtProfit(value / 100) + ' 元';
+    cell.setAttribute('aria-label', stamp + '　' + profit);
+    function show(pointer) {
+      if (active !== cell) {
+        date.dateTime = stamp;
+        date.textContent = stamp.replaceAll('-', '/');
+        amount.textContent = profit;
+        amount.className = profitClass(value);
+        panel.hidden = false;
+        active = cell;
+      }
+      const bounds = chart.getBoundingClientRect();
+      const x = pointer ? pointer.clientX - bounds.left : cell.offsetLeft + cell.offsetWidth / 2;
+      const y = pointer ? pointer.clientY - bounds.top : bounds.height / 2;
+      positionPopover(panel, bounds, x, y);
+    }
+    cell.onpointerenter = cell.onpointermove = cell.onpointerdown = show;
+    cell.onfocus = () => { if (cell.matches(':focus-visible')) show(); };
+    cell.onblur = () => { if (active === cell) hide(); };
+    cell.onkeydown = e => {
+      if (e.key === 'Escape') return hide();
+      const target = {ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: cells.length - 1}[e.key];
+      if (target === undefined) return;
+      e.preventDefault();
+      cells[target]?.focus();
+    };
+  });
 }
 
 export async function loadEarnings() {
@@ -66,10 +108,7 @@ export async function loadEarnings() {
       .map(([key, value]) => '<div><dt>' + key + '</dt><dd>' + value + '</dd></div>').join('') +
     '</dl></div>' + graph(data.points) +
     '<div class="fineprint">按卖出日期归属收益，按买入和卖出流水逐条计数。跨批次卖出按对应批次分列。</div>';
-  for (const node of document.querySelectorAll('.trend-cell')) {
-    node.onmouseenter = node.onfocus = () => $('read-point').textContent = node.getAttribute('aria-label');
-    node.onmouseleave = node.onblur = () => $('read-point').textContent = '单位　元';
-  }
+  bindGraph(data.points);
 }
 
 function move(day) {

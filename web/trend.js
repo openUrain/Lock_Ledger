@@ -3,6 +3,16 @@ import { esc, fmt } from './common.js';
 const money = p => '¥' + fmt(p / 100);
 const shortDate = d => d.slice(5).replace('-', '/');
 
+const clamp = (v,min,max) => Math.max(min, Math.min(v,max));
+
+// 两张图均以绘图区左上角为原点，浮窗贴近指针，靠右时翻到左侧。
+export function positionPopover(panel, bounds, x, y) {
+  const w = panel.offsetWidth, h = panel.offsetHeight;
+  const side = x + w + 22 <= bounds.width ? x + 18 : x - w - 18;
+  panel.style.left = clamp(side, 2, bounds.width - w - 2) + 'px';
+  panel.style.top = clamp(y - h / 2, 2, bounds.height - h - 2) + 'px';
+}
+
 export function drawTrend(container, points, previous) {
   if (!container) return;
   const days = (points || []).slice(-30);
@@ -50,7 +60,7 @@ export function drawTrend(container, points, previous) {
     'aria-label="每日参考均价，按左右方向键查看" aria-valuemin="1" aria-valuemax="'+n+'">' +
     axes+dates+empty+lines+dots+'<g class="price-selection" visibility="hidden">' +
     '<path class="price-guide"/>'+dot(0,0,4.6,'price-focus')+'</g></svg>' +
-    '<output class="price-popover" hidden><time></time>' +
+    '<output class="chart-popover price-popover" hidden><time></time>' +
     '<span>参考均价</span><strong></strong><span>样本数</span><b></b><small hidden></small></output></div>';
 
   const svg=container.querySelector('svg');
@@ -64,7 +74,6 @@ export function drawTrend(container, points, previous) {
   const note=panel.querySelector('small');
   let index=n-1;
   let lastPointer;
-  const clamp = (v,min,max) => Math.max(min, Math.min(v,max));
   function select(i) {
     index=clamp(i,0,n-1);
     const p=days[index];
@@ -88,12 +97,9 @@ export function drawTrend(container, points, previous) {
     lastPointer=pointer;
     const p=days[index];
     const bounds=svg.getBoundingClientRect();
-    const w=panel.offsetWidth, h=panel.offsetHeight;
     const px=pointer ? pointer.x-bounds.left : x(index)*bounds.width/width;
     const py=pointer ? pointer.y-bounds.top : (valid(p)?y(p.price):height/2)*bounds.height/height;
-    const side = px+w+22 <= bounds.width ? px+18 : px-w-18;
-    panel.style.left=clamp(side,2,bounds.width-w-2)+'px';
-    panel.style.top=clamp(py-h/2,2,bounds.height-h-2)+'px';
+    positionPopover(panel, bounds, px, py);
   }
   function hide() {
     panel.hidden=true;
