@@ -143,7 +143,8 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in path.split("/") if p]
 
         if method == "GET" and path == "/api/earnings":
-            send_json(self, insights.earnings(qs.get("period", ["month"])[0], qs.get("anchor", [None])[0]))
+            size = int(qs["size"][0]) if "size" in qs else None
+            send_json(self, insights.earnings(qs.get("period", ["day"])[0], qs.get("anchor", [None])[0], size))
             return
         if method == "GET" and path.startswith("/api/market/") and len(parts) == 3:
             send_json(self, market.current().view(parts[2], qs.get("key", [None])[0]))

@@ -15,13 +15,35 @@ class Analytics(LedgerCase):
     def test_calendar_and_zero_fill(self):
         r = insights.earnings('week','2025-01-01')
         self.assertEqual((r['start'],r['end']),('2024-12-30','2025-01-05'))
-        self.assertEqual(len(r['points']),7)
-        self.assertEqual(len(insights.earnings('month','2024-02-02')['points']),29)
-        self.assertEqual(list(insights.earnings('quarter','2024-12-02')['points']),
-                         ['2024-10-01','2024-11-01','2024-12-01'])
+        self.assertEqual(len(r['points']),12)
+        self.assertEqual(list(r['points'])[-2:], ['2024-12-23','2024-12-30'])
+        self.assertEqual(set(r['points'].values()),{0})
+        days = insights.earnings('day','2024-03-01')['points']
+        self.assertEqual(len(days),30)
+        self.assertEqual(list(days)[-2:],['2024-02-29','2024-03-01'])
+        months = insights.earnings('month','2024-02-02')['points']
+        self.assertEqual(len(months),12)
+        self.assertEqual(list(months)[::11],['2023-03-01','2024-02-01'])
+        quarters = insights.earnings('quarter','2024-12-02')['points']
+        self.assertEqual(len(quarters),8)
+        self.assertEqual(list(quarters)[-4:],['2024-01-01','2024-04-01','2024-07-01','2024-10-01'])
         self.assertIsNone(insights.earnings('day')['next'])
         with self.assertRaises(ValueError):
             insights.earnings('day',(date.today()+timedelta(days=1)).isoformat())
+
+    def test_zoom_changes_only_visible_buckets(self):
+        self.buy(self.a,2,8,'2024-02-01')
+        db.sell_fifo('石头','梦江南',12,1,'2024-02-29',0,account_id=self.a)
+        for unit in insights.WINDOW:
+            short = insights.earnings(unit,'2024-02-29',4)
+            long = insights.earnings(unit,'2024-02-29',120)
+            self.assertEqual(len(long['points']),120)
+            self.assertEqual(list(long.pop('points').items())[-4:],list(short.pop('points').items()))
+            self.assertEqual(long,short)
+            self.assertEqual(long['profit'],400)
+        for n in (0,3,121,-1,True):
+            with self.assertRaises(ValueError):
+                insights.earnings('day',size=n)
 
     def test_period_uses_original_cents_and_sale_date(self):
         self.buy(self.a, 3, 1.005, '2024-01-03')
@@ -35,7 +57,25 @@ class Analytics(LedgerCase):
         self.assertEqual(feb['profit'], feb['points']['2024-02-01'])
         q = insights.earnings('quarter','2024-01-01')
         self.assertEqual(q['profit']/100, db.stats_overview()['profit'])
-        self.assertEqual(q['points']['2024-02-01'],feb['profit'])
+        self.assertEqual(q['points']['2024-01-01'],q['profit'])
+        self.assertEqual(feb['points']['2024-01-01'] + feb['profit'],q['profit'])
+        self.assertEqual(insights.earnings('week','2024-02-02')['points']['2024-01-29'], q['profit'])
+        jan = insights.earnings('month',feb['previous'])
+        self.assertEqual(jan['profit'], feb['points']['2024-01-01'])
+        self.assertEqual(jan['next'],'2024-02-01')
+        self.assertEqual(list(jan['points'].values())[1:],list(feb['points'].values())[:-1])
+
+    def test_week_and_quarter_boundary_keep_cost_and_summary_separate(self):
+        self.buy(self.a,4,10,'2024-03-01')
+        for day, price in [('2024-03-31',12),('2024-04-01',6),('2024-04-07',11),('2024-04-08',20)]:
+            db.sell_fifo('石头','梦江南',price,1,day,0,account_id=self.a)
+        week = insights.earnings('week','2024-04-07')
+        self.assertEqual(list(week['points'].values())[-2:], [200,-300])
+        self.assertEqual((week['profit'],week['sold'],week['sellQty'],week['count']), (-300,1700,2,2))
+        self.assertEqual(week['buyQty'],0)
+        quarter = insights.earnings('quarter','2024-04-07')
+        self.assertEqual(list(quarter['points'].values())[-2:], [200,700])
+        self.assertEqual(quarter['profit'],700)
 
 
 class MarketTests(LedgerCase):
