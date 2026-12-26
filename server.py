@@ -125,6 +125,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/index.html", "/settings.html") and host is not None:
             start = b'<body class="light" data-start-theme="light">' if host.light else b'<body data-start-theme="dark">'
             body = body.replace(b"<body>", start, 1)
+        if path == "/settings.html" and getattr(self.server, "preview", False):
+            body = body.replace("版本 1.3.1</p>".encode(), "版本 1.3.1 · 预览</p>".encode())
         if path == "/index.html" and getattr(self.server, "preview", False):
             body = body.replace("<title>Lock账本</title>".encode(), "<title>Lock账本 · 功能预览</title>".encode())
             body = body.replace('class="title">Lock账本'.encode(), 'class="title">Lock账本 · 示例'.encode())

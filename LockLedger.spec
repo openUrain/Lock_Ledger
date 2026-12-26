@@ -5,7 +5,8 @@ a = Analysis(
     ['desktop.py'],
     pathex=[],
     binaries=[],
-    datas=[('web', 'web'), ('icon.ico', '.'), ('artwork.sqlite', '.'), ('catalog', 'catalog')],
+    datas=[('web', 'web'), ('icon.ico', '.'), ('artwork.sqlite', '.'), ('catalog/seed.json', 'catalog'),
+           ('catalog/icons', 'catalog/icons')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -33,7 +34,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['icon.ico'],
-    version='version_info.txt',
+    version='release_version_info.txt',
 )
 coll = COLLECT(
     exe,

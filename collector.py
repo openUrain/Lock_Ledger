@@ -106,6 +106,60 @@ class Collector:
         self.catalog = {k:v for k,v in self.seed.items() if not k.startswith('goods_')}
         self.catalog.update(self.boards.get('catalog', {}).get('rows', {}))
         self.reindex()
+        self.references = {}
+        for key in self.products:
+            path = self.state / (key+'.history.json')
+            if path.exists():
+                self.index_history(key, read(path))
+
+    def index_history(self, key, quote):
+        with self.guard:
+            self.references[key] = {k:quote[k] for k in
+                ('referenceTime','average','samples','high','bottom') if k in quote}
+
+    @staticmethod
+    def reference_day():
+        # 中国时间 00:10 切换到新窗口。零点后已完成的新窗口无需再取一次。
+        return ((now()+8*3600-600)//86400)*86400 - 8*3600
+
+    @classmethod
+    def current_history(cls, quote):
+        return quote.get('referenceTime',0) >= cls.reference_day()
+
+    def collect_history(self):
+        window = self.reference_day()
+        products = self.products.copy()
+        market = self.boards.get('market',{}).get('rows',{})
+        # 跨日重排时优先未覆盖的商品，避免上轮尾部因断线被反复跳过。
+        keys = sorted(products, key=lambda k:(
+            self.references.get(k,{}).get('referenceTime',0)//86400,
+            -market.get(products[k]['referenceName'],{}).get('count',0)))
+        failed = 0
+        for i, key in enumerate(keys,1):
+            if window != self.reference_day():
+                return None
+            if not self.current_history(self.references.get(key,{})) and key in self.products:
+                try:
+                    if self.history(key,False)['failed']:
+                        failed += 1
+                except (KeyError, OSError, ValueError):
+                    failed += 1
+            self.status['history'] = f'{i}/{len(keys)} 待重试 {failed}'
+        return failed
+
+    def schedule_history(self):
+        while True:
+            try:
+                failed = self.collect_history()
+                if failed is None:
+                    continue
+                print('history', self.status.get('history'),flush=True)
+                # 半小时补齐新目录，失败项延后重试，不重复采集今天已完成的条目。
+                delay = 900 if failed else 1800
+            except Exception as exc:
+                print('history retained',type(exc).__name__,flush=True)
+                delay = 300
+            time.sleep(min(delay, 86400 - (now()+8*3600-600)%86400))
 
     def reindex(self):
         items = self.seed | self.boards.get('catalog', {}).get('rows', {})
@@ -155,6 +209,12 @@ class Collector:
                 self.catalog_ready.set()
 
     def schedule(self, group):
+        # 服务滚动升级时尊重最近完整快照的启动时间。
+        last = self.boards.get(group,{}).get('started',0) if (self.state / (group+'.json')).exists() else 0
+        if 0 <= now()-last < 3600:
+            if group == 'catalog':
+                self.catalog_ready.set()
+            self.wake[group].wait(max(0,3600-(now()-last)))
         # 三个任务独立发布。公示与在售共用来源限速器和去重逻辑。
         while True:
             if group == 'catalog':
@@ -180,11 +240,13 @@ class Collector:
         with self.locks['history-'+key]:
             path = self.state / (key+'.history.json')
             q = read(path) if path.exists() else {}
-            if q.get('referenceTime',0) <= now() - (10 if manual else 3600):
+            started = now()
+            if not self.current_history(q) or (manual and started-q.get('referenceTime',0) >= 60):
                 try:
                     data = self.feed.reference(self.products[key]['referenceName'])
-                    q = dict(**data,referenceTime=now())
+                    q = dict(**data,referenceTime=started)
                     publish(path,encode(q))
+                    self.index_history(key,q)
                 except Exception as exc:
                     print('history retained',type(exc).__name__,flush=True)
                     return dict(quote=q,failed=['参考价'])
@@ -297,7 +359,11 @@ class Server(socketserver.ThreadingTCPServer):
 
 if __name__ == '__main__':
     with Server(('127.0.0.1',PORT),Handler) as server:
+        from gateway import make_http
         worker = server.collector = Collector(STATE)
+        http_server = make_http(worker)
+        threading.Thread(target=http_server.run,daemon=True).start()
+        threading.Thread(target=worker.schedule_history,daemon=True).start()
         for group in ('catalog','publicity','market'):
             threading.Thread(target=worker.schedule,args=(group,),daemon=True).start()
         server.serve_forever()

@@ -11,6 +11,7 @@ StateDirectoryMode=0700
 WorkingDirectory=/opt/lock-ledger/current
 ExecStart=/usr/bin/python3 -B -u /opt/lock-ledger/current/collector.py
 Environment=PYTHONNOUSERSITE=1
+Environment=PYTHONPATH=/opt/lock-ledger/current/waitress-3.0.2-py3-none-any.whl
 Restart=on-failure
 RestartSec=15s
 NoNewPrivileges=yes

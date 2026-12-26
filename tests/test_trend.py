@@ -91,11 +91,11 @@ class RemoteTests(LedgerCase):
         self.buy(self.a,1,10,name='私人名称')
         self.buy(self.b,1,20,name='雪缕含星礼盒')
         self.m.relay.call.side_effect=[
-            {self.key:dict(quote=dict(count=4,quoted=200),failed=[])},
             dict(status='已更新',board=dict(started=80,finished=100,rows={'雪缕含星礼盒':3})),
-            dict(status='已更新',board=dict(started=80,finished=100,rows={'雪缕含星礼盒':dict(count=7,low=400)}))]
+            dict(status='已更新',board=dict(started=80,finished=100,rows={'雪缕含星礼盒':dict(count=7,low=400)})),
+            {self.key:dict(quote=dict(count=4,quoted=200),failed=[])}]
         self.m.remote_basic(lambda msg:None,False)
-        self.assertEqual(self.m.relay.call.call_args_list[0].kwargs['keys'],[self.key])
+        self.assertEqual(self.m.relay.call.call_args_list[-1].kwargs['keys'],[self.key])
         self.assertNotIn('私人名称',str(self.m.relay.call.call_args_list))
         self.assertEqual(self.m.quotes()[self.key]['count'],4)
         self.assertEqual(self.m.quotes()[self.key]['noticeCount'],3)
