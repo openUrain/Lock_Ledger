@@ -55,7 +55,7 @@ class Relay:
 
     def exterior(self, progress, manual=False):
         progress('通过 SSH 读取 OVH 目录')
-        result = self.call('catalog',manual=manual)
+        result = self.call('catalog',manual=manual,incremental=True)
         board = result['board']
         if not board:
             suffix = '魔盒连接失败，稍后自动重试' if '失败' in result['status'] else '目录同步中'

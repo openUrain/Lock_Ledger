@@ -82,24 +82,44 @@ class MarketTests(LedgerCase):
         m2.change(dict(action='seen',id=3))
         self.assertEqual(m2.status()['unread'],0)
 
-    def test_catalog_failure_is_atomic_and_rename_preserves_watch(self):
+    def test_catalog_preserves_existing_names_icons_and_watch(self):
         self.change('favorite',enabled=True)
-        data = {k:v for k,v in self.m.items.items() if not k.startswith('goods_')}
-        previous = data[self.key]
-        data[self.key] = dict(previous,name='改名示例',icon=999997)
+        original = dict(self.m.items[self.key])
+        version = self.m.version
+        data = {self.key: dict(original, name='改名示例', icon=999997)}
+        with patch.object(self.m.feed,'exterior',return_value=data), patch.object(self.m.feed,'icon') as icon:
+            counts = self.m.sync(lambda msg:None)
+            icon.assert_not_called()
+        self.assertEqual((counts['added'], counts['newIcons']), (0, 0))
+        self.assertEqual(self.m.version, version)
+        self.assertEqual(self.m.items[self.key], original)
+        self.assertEqual(self.m.view('watch')['rows'][0]['name'], original['name'])
+
+    def test_new_icons_are_atomic_shared_and_not_refetched(self):
+        original = self.m.items[self.key]
+        def entry(key, icon):
+            return dict(original, key=key, name=key, icon=icon)
+        data = {k:entry(k, i) for k,i in [('bundle_999991',999997), ('bundle_999992',999997),
+                ('bundle_999993',604), ('bundle_999994',999998)]}
         with patch.object(self.m.feed,'exterior',return_value=data), patch.object(
-                self.m.feed,'icon',side_effect=Unavailable('中断')):
+                self.m.feed,'icon',side_effect=[b'one', Unavailable('中断')]):
             with self.assertRaises(Unavailable):
                 self.m.sync(lambda msg:None)
-            self.assertEqual(self.m.items[self.key],previous)
-            data[self.key] = dict(previous,name='改名示例')
+            self.assertFalse(self.m.items.keys() & data.keys())
+            self.assertFalse(self.m.conn.execute('SELECT 1 FROM images WHERE id=999997').fetchone())
+        with patch.object(self.m.feed,'exterior',return_value=data), patch.object(
+                self.m.feed,'icon',side_effect=[b'one',b'two']) as icon:
             counts = self.m.sync(lambda msg:None)
-        self.assertEqual(counts['modified'],1)
-        self.assertEqual(self.m.view('watch')['rows'][0]['name'],'改名示例')
-        self.assertEqual(self.m.resolve(previous['name'])['key'],self.key)
-        second = Market(db.BASE_DIR)
-        self.addCleanup(second.conn.close)
-        self.assertEqual(second.resolve(previous['name'])['key'],self.key)
+            self.assertEqual((counts['added'], counts['newIcons']), (4, 2))
+            self.assertEqual([call.args[0] for call in icon.call_args_list], [999997,999998])
+        other = Market(db.BASE_DIR)
+        self.addCleanup(other.conn.close)
+        data['bundle_999995'] = entry('bundle_999995',999997)
+        with patch.object(other.feed,'exterior',return_value=data), patch.object(other.feed,'icon') as icon:
+            counts = other.sync(lambda msg:None)
+            self.assertEqual((counts['added'], counts['newIcons']), (1, 0))
+            self.assertEqual(other.sync(lambda msg:None)['added'], 0)
+            icon.assert_not_called()
 
     def test_product_names_are_source_specific(self):
         for name in ('云旌望捷·衣', '云旌望捷', '策二衣服'):

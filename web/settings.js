@@ -1,4 +1,4 @@
-import { $, loadSettings } from './common.js';
+import { $, api as request, loadSettings } from './common.js';
 import { applyDisplay, defaults, tones } from './appearance.js';
 
 let api, current, saving = Promise.resolve();
@@ -31,6 +31,55 @@ function illustration(type) {
   return svg;
 }
 
+let catalogTimer;
+let catalogRequest = 0;
+
+function stopCatalog() {
+  clearTimeout(catalogTimer);
+  catalogRequest++;
+}
+
+function renderCatalog({jobs, version, count, iconCount}) {
+  const job = jobs.catalog;
+  const data = JSON.parse(job.info || '{}');
+  const time = data.catalogTime || job.success;
+  // 首次同步尚未生成目录时，客户端保留本地数据，允许稍后再查。
+  let message = job.success ? '已同步' : '正在使用内置数据';
+  if (job.progress) message = '正在检查更新…';
+  else if (job.error?.includes('目录同步中')) message = '道具图标正在同步，请稍后再检查。';
+  else if (job.error || data.catalogStatus?.includes('失败')) message = '暂时无法更新，仍可使用本地数据。';
+  else if (data.catalogStatus && data.catalogStatus !== '已更新') message = '正在检查新道具，当前显示上次结果。';
+  if ($('catalog-status').textContent !== message) $('catalog-status').textContent = message;
+  $('catalog-version').textContent = 'V' + version;
+  $('catalog-count').textContent = count.toLocaleString('zh-CN') + ' 件 · ' + iconCount.toLocaleString('zh-CN') + ' 个图标';
+  $('catalog-time').textContent = time ? new Date(time * 1000).toLocaleString('zh-CN', {hour12:false}) : '尚未同步';
+  $('catalog-added').textContent = data.added ?? '—';
+  $('catalog-icons').textContent = data.newIcons ?? '—';
+  $('catalog-refresh').disabled = !!job.progress;
+}
+
+// 设置在桌面端是独立窗口，只在查看「道具图标」时跟进同步进度。
+async function loadCatalog(manual = false) {
+  stopCatalog();
+  const id = catalogRequest;
+  try {
+    if (manual) {
+      $('catalog-refresh').disabled = true;
+      $('catalog-status').textContent = '正在检查更新…';
+      await request('/api/market', 'POST', {action:'refresh', scope:'catalog', manual:true});
+      if (id !== catalogRequest) return;
+    }
+    const status = await request('/api/market/activity');
+    if (id !== catalogRequest) return;
+    renderCatalog(status);
+    catalogTimer = setTimeout(loadCatalog, status.jobs.catalog.progress ? 1500 : 5000);
+  } catch {
+    if (id !== catalogRequest) return;
+    $('catalog-status').textContent = '暂时无法获取更新状态，请稍后重试。';
+    $('catalog-refresh').disabled = false;
+  }
+}
+
 function pane(name) {
   for (const button of all('[data-pane]')) {
     const active = name === button.dataset.pane;
@@ -38,6 +87,8 @@ function pane(name) {
     $(button.dataset.pane).hidden = !active;
   }
   document.querySelector('.prefs-content').scrollTop = 0;
+  if (name === 'catalog') loadCatalog();
+  else stopCatalog();
 }
 
 function render(state) {
@@ -122,6 +173,7 @@ function setup() {
   }
   $('reset-fonts').onclick = () => change({ unified: '', separate: false, chinese: '', latin: '', digits: '' });
   $('reset-colors').onclick = () => change({ profit: defaults.profit, loss: defaults.loss });
+  $('catalog-refresh').onclick = () => loadCatalog(true);
   $('prefs-close').onclick = close;
   $('prefs-min').hidden = !api;
   document.querySelector('[data-pane="general"]').hidden = !api;
@@ -152,6 +204,7 @@ export async function openBrowserSettings() {
     const html = await (await fetch('settings.html')).text();
     dialog.append(new DOMParser().parseFromString(html, 'text/html').querySelector('.prefs'));
     setup();
+    dialog.addEventListener('close', stopCatalog);
     const settings = loadSettings();
     render({ light: settings.theme === 'light', appearance: settings.appearance });
     populateFonts({ chinese: ['Microsoft YaHei UI', 'SimSun', 'KaiTi', 'Noto Sans SC', 'Noto Serif SC'],

@@ -2,6 +2,7 @@
 from pathlib import Path
 from datetime import date, timedelta
 import calendar
+from unittest.mock import patch
 from browser_lab import browser, db, go, snap, expect, OUT
 from sources import price_history
 import preview
@@ -152,17 +153,59 @@ with browser(False) as p:
     expect(p.locator('.dot')).to_have_count(0)
     go(p,'holdings')
     expect(p.locator('#hold-totals')).to_contain_text('爱剑三 30 日参考均价估值')
-    expect(p.locator('#panel-holdings')).to_contain_text('已核实成交均价暂缺')
+    guide = p.locator('#hold-guide')
+    expect(guide).to_be_hidden()
+    assert '手续费' not in p.inner_text('#panel-holdings')
     snap(p,'holdings')
+    p.get_by_role('button', name='估值说明').click()
+    expect(guide).to_be_visible()
+    expect(guide).to_contain_text('未扣除卖出手续费')
+    expect(guide).to_contain_text('暂时没有已核实的成交均价')
+    expect(guide).to_contain_text('最早报价')
+    assert guide.bounding_box()['y'] >= p.locator('#hold-help').bounding_box()['y'] + 34
+    snap(p,'valuation')
+    p.keyboard.press('Escape')
+    expect(guide).to_be_hidden()
     p.locator('#holdings-table .product').filter(has_text='念头通达礼盒').click()
     expect(p.locator('#market-body tbody tr')).to_have_count(3)
     snap(p,'batches')
     p.keyboard.press('Escape')
-    go(p,'catalog')
+    expect(p.locator('[data-tab=catalog], #panel-catalog')).to_have_count(0)
+    p.click('#btn-settings')
+    p.get_by_role('button', name='道具图标', exact=True).click()
+    expect(p.locator('#catalog-count')).to_have_text(f'{len(m.items):,} 件 · {m.icon_count:,} 个图标')
+    expect(p.locator('#catalog-version')).to_have_text('V' + m.version)
     snap(p,'sync')
+    # 本机接口照常处理请求，隔离实际同步任务，避免在回归测试中访问远端。
+    def start(scope, key, manual):
+        with m.lock:
+            m.running[scope] = '正在连接'
+        return {'started': True}
+    with patch.object(m, 'start_job', side_effect=start) as job:
+        with p.expect_response(lambda r: r.url.endswith('/api/market') and r.request.method == 'POST'):
+            p.click('#catalog-refresh')
+        expect(p.locator('#catalog-refresh')).to_be_disabled()
+        expect(p.locator('#catalog-status')).to_have_text('正在检查更新…')
+        job.assert_called_once_with('catalog', None, manual=True)
+        with m.lock, m.conn as conn:
+            m.running.pop('catalog')
+            conn.execute("INSERT OR REPLACE INTO jobs(id,attempt,success,info) VALUES('catalog',?,?,?)",
+                         (now, now, '{"added":2,"newIcons":1}'))
+        expect(p.locator('#catalog-status')).to_have_text('已同步')
+        expect(p.locator('#catalog-added')).to_have_text('2')
+        expect(p.locator('#catalog-icons')).to_have_text('1')
+        expect(p.locator('#catalog-refresh')).to_be_enabled()
+    p.click('[data-pane=appearance]')
+    expect(p.locator('#sync-state')).to_be_hidden()
+    with m.lock, m.conn as conn:
+        conn.execute("UPDATE jobs SET error='OVH 目录同步中，正在使用本地目录' WHERE id='catalog'")
+    p.click('[data-pane=catalog]')
+    expect(p.locator('#catalog-status')).to_contain_text('道具图标正在同步')
+    expect(p.locator('#catalog-refresh')).to_be_enabled()
+    p.click('#prefs-close')
     p.set_viewport_size(dict(width=1000,height=640))
     p.evaluate("document.body.classList.toggle('light')")
-    for tab in ['market','holdings','earnings','inventory','accounts','transactions','watch','catalog']:
+    for tab in ['market','holdings','earnings','inventory','accounts','transactions','watch']:
         go(p,tab)
         if tab=='market':
             p.fill('#market-query','')
@@ -171,4 +214,15 @@ with browser(False) as p:
             check_earnings(p)
         snap(p,'small-'+tab)
         assert p.evaluate('() => document.documentElement.scrollWidth <= window.innerWidth')
+    with m.lock, m.conn as conn:
+        conn.execute("UPDATE jobs SET error='同步失败' WHERE id='catalog'")
+    p.click('#btn-settings')
+    p.click('[data-pane=catalog]')
+    expect(p.locator('#catalog-status')).to_contain_text('仍可使用本地数据')
+    expect(p.locator('#catalog-added')).to_have_text('2')
+    expect(p.locator('#catalog-refresh')).to_be_enabled()
+    assert p.locator('#catalog').evaluate('n => n.scrollWidth <= n.clientWidth')
+    snap(p,'small-sync')
+    p.keyboard.press('Escape')
+    expect(p.locator('#modal-settings')).to_be_hidden()
     print(OUT)

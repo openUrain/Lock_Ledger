@@ -3,7 +3,6 @@
 .logo { margin-bottom: 12px; }
 .tabs { gap: 3px; }
 .tab, .btn-settings { min-height: clamp(45px, 7.6vh, 57px); gap: 3px; position: relative; }
-.tab[data-tab="catalog"] { font-size: 11px; }
 .tab[data-tab="earnings"] { margin-top: 12px; }
 .tab[data-tab="earnings"]::before {
   content: ""; position: absolute; inset: -8px 11px auto;
@@ -37,13 +36,13 @@
 #period-content {
   display: flex; flex: 1; flex-direction: column; gap: 16px; min-height: 0; overflow: auto;
 }
-.income-summary, #hold-totals, .curve, #sync-state {
+.income-summary, #hold-totals, .curve {
   border-radius: var(--radius); background: var(--panel); border: 1px solid var(--border);
 }
 .income-summary { display: grid; grid-template-columns: minmax(230px, 30%) 1fr; padding: 25px 28px; }
 .net-result { display: flex; flex-direction: column; justify-content: center; border-right: 1px solid var(--line); }
 .net-result strong { font-weight: 600; font-size: clamp(26px, 2.6vw, 38px); margin: 6px 0 9px; overflow-wrap: anywhere; }
-.income-summary dl, .quote-grid, #sync-state dl {
+.income-summary dl, .quote-grid {
   display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); column-gap: 20px; row-gap: 19px;
 }
 .income-summary dl { padding-left: 9%; }
@@ -84,11 +83,20 @@
 #hold-totals > div + div { border-left: 1px solid var(--border); }
 #hold-totals strong { margin: 6px 0; font-size: 24px; font-weight: 600; overflow-wrap: anywhere; }
 #hold-totals small { font-size: 13px; }
-#sync-state { padding: 26px; }
-.sync-lead { display: flex; justify-content: space-between; align-items: center; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
-.sync-lead p { color: var(--accent2); }
-#sync-state dl { padding: 26px 0; grid-template-columns: 1fr .9fr 1.7fr .75fr .75fr; }
-#sync-state dd { font-size: 16px; }
+#hold-help {
+  anchor-name: --hold-help; display: inline-flex; align-items: center; gap: 5px; height: 34px; padding-inline: 10px;
+  color: var(--ink2); background: transparent; border: 0; border-radius: 6px; cursor: pointer;
+}
+#hold-help svg { width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; fill: none; }
+#hold-help:hover, #panel-holdings:has(:popover-open) #hold-help { background: var(--hover); }
+#hold-guide {
+  inset: 112px var(--gutter) auto auto; top: anchor(--hold-help bottom, 112px); margin: 6px 0 0;
+  width: min(336px, 90vw); padding: 16px 18px; border: 1px solid var(--border); border-radius: 9px;
+  color: var(--text); background: var(--panel); box-shadow: var(--shadow); font-size: 14px; line-height: 1.65;
+}
+#hold-guide p + p { margin-top: 10px; }
+#hold-freshness { color: var(--muted); font-size: 13px; }
+#hold-freshness:empty { display: none; }
 #market-dialog .modal-body { padding: 18px 24px 24px; }
 #market-dialog .toolbar { gap: 12px; margin-bottom: 16px; }
 #market-dialog .toolbar .btn { margin-left: auto; }

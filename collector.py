@@ -88,6 +88,7 @@ class Collector:
         self.status = {}
         self.wake = {k:threading.Event() for k in ('market','publicity','catalog')}
         self.last_manual = defaultdict(int)
+        self.catalog_ready = threading.Event()
         self.boards = {}
         self.seed = {v['key']:v for v in read(ROOT/'catalog/seed.json')}
         for job in ('catalog','publicity','market'):
@@ -101,6 +102,9 @@ class Collector:
         if 'publicity' not in self.boards:
             notice = read(ROOT/'catalog/publicity.json')
             self.boards['publicity'] = dict(started=notice['started'],finished=notice['finished'],rows=notice['counts'])
+        # 内置的 goods_ 来自其他行情源，不属于魔盒的分页目录。
+        self.catalog = {k:v for k,v in self.seed.items() if not k.startswith('goods_')}
+        self.catalog.update(self.boards.get('catalog', {}).get('rows', {}))
         self.reindex()
 
     def reindex(self):
@@ -120,13 +124,15 @@ class Collector:
         started = now()
         progress('正在连接')
         print('start', group, flush=True)
+        new = {}
         try:
             if group == 'catalog':
-                rows = self.feed.exterior(progress)
-                if len(rows) < .9 * sum(not k.startswith('goods_') for k in self.seed):
-                    raise Unavailable('目录不完整')
-                for icon in sorted({v['icon'] for v in rows.values()} - self.icons):
+                self.catalog_ready.clear()
+                updates = self.feed.exterior(progress, self.catalog)
+                new = {k:v for k,v in updates.items() if k not in self.catalog}
+                for icon in sorted({v['icon'] for v in new.values()} - self.icons):
                     self.get_icon(icon)
+                rows = self.catalog | new
             else:
                 rows = self.feed.market(progress, publicity=group=='publicity')
                 if group == 'market':
@@ -135,20 +141,29 @@ class Collector:
             publish(self.state / (group+'.json'),encode(board))
             with self.guard:
                 self.boards[group] = board
-                self.reindex()
+                if group == 'catalog':
+                    self.catalog = rows
+                if group != 'catalog' or new:
+                    self.reindex()
             progress('已更新')
             print('done',group,len(rows),flush=True)
         except Exception as exc:
             progress('更新失败，保留上次结果')
             print('retained',group,type(exc).__name__,flush=True)
+        finally:
+            if group == 'catalog':
+                self.catalog_ready.set()
 
     def schedule(self, group):
         # 三个任务独立发布。公示与在售共用来源限速器和去重逻辑。
         while True:
+            if group == 'catalog':
+                self.wake[group].clear()
             started = time.monotonic()
             self.collect(group)
             interval = 300 if group == 'catalog' and self.status[group] != '已更新' else 3600
-            self.wake[group].clear()
+            if group != 'catalog':
+                self.wake[group].clear()
             self.wake[group].wait(max(60,interval - (time.monotonic()-started)))
 
     def get_icon(self, number):
@@ -229,10 +244,22 @@ class Collector:
             return dict(status=self.status.copy(),boards={n:[v['finished'],len(v['rows'])]
                          for n,v in self.boards.copy().items()})
         if op in ('publicity','market','catalog'):
-            if request.get('manual') is True and now()-self.last_manual[op]>60:
-                self.last_manual[op] = now()
-                self.wake[op].set()
-            return dict(board=self.boards.get(op),status=self.status.get(op,'准备中'))
+            manual = request.get('manual') is True
+            with self.guard:
+                if manual and now()-self.last_manual[op]>60:
+                    self.last_manual[op] = now()
+                    if op != 'catalog' or self.catalog_ready.is_set():
+                        if op == 'catalog':
+                            self.catalog_ready.clear()
+                        self.wake[op].set()
+            # 旧版仍可读取完整快照。新版只接收内置目录之后追加的记录。
+            incremental = op == 'catalog' and request.get('incremental') is True
+            if incremental and (manual or op not in self.boards):
+                self.catalog_ready.wait(35)
+            board = self.boards.get(op)
+            if incremental and board:
+                board = dict(board, rows={k:v for k,v in board['rows'].items() if k not in self.seed})
+            return dict(board=board,status=self.status.get(op,'准备中'))
         if op == 'icon':
             number = request.get('number')
             if type(number) is int and number in self.icons:

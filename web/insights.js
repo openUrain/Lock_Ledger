@@ -155,19 +155,6 @@ function jobLabels(status) {
   });
 }
 
-function catalog(status) {
-  const job = status.jobs.catalog;
-  const counts = JSON.parse(job.info || '{}');
-  $('catalog-refresh').disabled = !!job.progress;
-  $('sync-state').innerHTML = '<div class="sync-lead"><h2>魔盒外观与图标</h2><p>' +
-    esc(job.progress || job.error || (counts.catalogStatus?.includes('失败') ? 'OVH 更新失败，使用上次目录' :
-      job.success ? '已同步' : '正在使用内置目录')) + '</p></div><dl>' +
-    info('本地版本', 'V' + status.version) + info('目录记录', status.count.toLocaleString() + ' 条') +
-    info('上次成功同步', timeLabel(counts.catalogTime || job.success)) + info('上次新增', counts.added ?? '—') +
-    info('上次更新', counts.modified ?? '—') + '</dl>' +
-    '<p class="fineprint">启动时检查魔盒可上楼外观，按编号更新名称、简称和图标。离线时使用本地目录。</p>';
-}
-
 function renderRules(row) {
   $('watch-rules').hidden = !row.watched;
   $('rules').innerHTML = row.rules.map(r =>
@@ -251,7 +238,6 @@ async function check() {
     const old = lastStatus;
     lastStatus = status;
     jobLabels(status);
-    if (active() === 'catalog') catalog(status);
     const badge = document.querySelector('[data-tab="events"]');
     badge.classList.toggle('unread',status.unread > 0);
     if (!old) lastEvent = status.latest;
@@ -285,14 +271,13 @@ async function check() {
 
 export const pages = {
   earnings:loadEarnings, market:() => loadList('market'), watch:() => loadList('watch'),
-  holdings:loadHoldings, events:loadEvents, catalog:async () => catalog(await get('activity')),
+  holdings:loadHoldings, events:loadEvents,
 };
 
 export function bindInsights() {
   bindPeriods();
   for (const name of ['market','watch']) $(name + '-query').oninput = () => drawList(name);
   action('market-refresh', () => refresh('basic'));
-  action('catalog-refresh', () => refresh('catalog'));
   action('mark-seen', () => edit({action:'seen',id:displayedEvents}));
   $('market-dialog').onclose = () => { detailKey = null; currentBatch = null; };
   $('new-rule').onsubmit = async e => {

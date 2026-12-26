@@ -65,6 +65,7 @@ class Market:
     def index(self, items):
         exact, products, names, aliases = build_index(items, self.previous_names)
         self.exact, self.products = exact, products
+        self.icon_count = len({v['icon'] for v in items.values() if v.get('icon')})
         self.names, self.aliases, self.items = names, aliases, items
         self.version = hashlib.sha256(dump(sorted(items.values(), key=lambda r:r['key'])).encode()).hexdigest()[:8]
 
@@ -89,7 +90,7 @@ class Market:
                 row = self.conn.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()
                 jobs[job] = dict(dict(row) if row else {}, progress=self.running.get(job))
             unread = self.conn.execute('SELECT COUNT(*),MAX(id) FROM events WHERE seen=0').fetchone()
-            return dict(jobs=jobs, version=self.version, count=len(self.items), revision=self.rev,
+            return dict(jobs=jobs, version=self.version, count=len(self.items), iconCount=self.icon_count, revision=self.rev,
                         unread=unread[0], latest=unread[1], busy=bool(self.running))
 
     def watch_keys(self):
@@ -205,36 +206,29 @@ class Market:
             self.rev += 1
 
     def sync(self, progress, manual=False):
-        updates = self.relay.exterior(progress,manual) if self.relay else self.feed.exterior(progress)
+        source = self.relay or self.feed
+        updates = source.exterior(progress, manual) if self.relay else source.exterior(progress, self.items)
+        # 兼容旧服务返回的完整目录。已收录编号的名称、图标和自选关联均不覆盖。
         with self.lock:
-            old = self.items
-            known = set(old)
-            existing = {r[0] for r in self.conn.execute('SELECT id FROM images')}
-        if len(updates) < .9 * sum(not k.startswith(('goods_', 'listed_')) for k in known):
-            raise Unavailable('目录数量异常，已保留上次数据')
-        with closing(item_art._catalog()) as library:
-            existing.update(r[0] for r in library.execute('SELECT id FROM png'))
-        existing.update(int(p.stem) for p in (ROOT / 'icons').glob('*.png'))
-        missing = {item['icon'] for item in updates.values()} - existing
+            new = {key: row for key, row in updates.items() if key not in self.items}
         images = {}
-        for n, icon in enumerate(sorted(missing), 1):
-            progress(f'校验新图标 {n} / {len(missing)}')
-            images[icon] = self.feed.icon(icon)
-        changed = {k:v for k,v in updates.items() if old.get(k) != v}
-        added = len(changed.keys() - known)
-        if changed or images:
+        if new:
+            icons = {row['icon'] for row in new.values()}
+            with closing(item_art._catalog()) as library, self.lock:
+                missing = [icon for icon in sorted(icons)
+                           if not (ROOT / 'icons' / f'{icon}.png').is_file()
+                           and not library.execute('SELECT 1 FROM png WHERE id=?', (icon,)).fetchone()
+                           and not self.conn.execute('SELECT 1 FROM images WHERE id=?', (icon,)).fetchone()]
+            for n, icon in enumerate(missing, 1):
+                progress(f'下载新图标 {n} / {len(missing)}')
+                images[icon] = source.icon(icon)
             with self.lock:
-                renamed = [(k, old[k]['name']) for k, v in changed.items()
-                           if k in old and old[k]['name'] != v['name']]
                 with self.conn as conn:
-                    conn.executemany('INSERT OR IGNORE INTO former_names VALUES(?,?)',renamed)
-                    conn.executemany('INSERT OR REPLACE INTO images VALUES(?,?)',images.items())
-                    conn.executemany('INSERT OR REPLACE INTO items VALUES(?,?)',[(k,dump(v)) for k,v in changed.items()])
-                for k, name in renamed:
-                    self.previous_names[k].add(name)
-                self.index(self.items | changed)
-        return dict(added=added, modified=len(changed)-added, catalogTime=getattr(self.feed,'catalog_time',None),
-                    catalogStatus=getattr(self.feed,'catalog_status',None))
+                    conn.executemany('INSERT OR IGNORE INTO images VALUES(?,?)', images.items())
+                    conn.executemany('INSERT INTO items VALUES(?,?)', [(k,dump(v)) for k,v in new.items()])
+                self.index(self.items | new)
+        return dict(added=len(new), newIcons=len(images), catalogTime=getattr(source,'catalog_time',None),
+                    catalogStatus=getattr(source,'catalog_status',None))
 
     def listing(self, product, details):
         name = product['name']

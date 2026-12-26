@@ -100,32 +100,52 @@ class PublicFeed:
             raise Unavailable('来源暂不支持此查询')
         return result['data']
 
-    def exterior(self, progress):
-        result = {}
-        params = {'limit': 100, 'wbl_tradable': 'true'}
-        for page in range(1, 401):
-            data = self.read(BOX, params)
-            if page == 1:
+    def exterior(self, progress, known):
+        """按类别从新到旧读取。常规检查每类只取最新一条，遇到已收录编号就停止。"""
+        counts = defaultdict(int)
+        for key in known:
+            domain = key.partition('_')[0]
+            if domain not in ('goods', 'listed'):
+                counts[domain] += 1
+        additions = {}
+        for domain, baseline in sorted(counts.items()):
+            params = {'limit': 1, 'wbl_tradable': 'true', 'domain': domain}
+            seen = set()
+            added = 0
+            while True:
+                data = self.read(BOX, params)
                 total = int(data['total'])
-                if not 0 < total <= 40000:
-                    raise Unavailable('目录条数异常')
-            for row in data['list']:
-                key, name, icon = row['key'], row['name'], row['icon_id']
-                aliases = row['aliases']
-                if (not row['wbl_tradable'] or not re.fullmatch('[a-z]+_[0-9]+', key)
-                        or key in result or not isinstance(name, str) or not name.strip()
-                        or len(name) > 128 or type(icon) is not int or not 0 < icon <= 1000000
-                        or not isinstance(aliases, list)
-                        or not all(isinstance(a, str) and len(a) <= 256 for a in aliases)):
-                    raise Unavailable('目录记录校验失败')
-                result[key] = dict(key=key, name=name, icon=icon, aliases=aliases, kind=key.split('_')[0])
-            progress(f'核对外观 {len(result)} / {total}')
-            if len(result) == total:
-                return result
-            if not data.get('nextCursor') or not data['list']:
-                break
-            params['cursor'] = data['nextCursor']
-        raise Unavailable('目录分页不完整')
+                rows = data['list']
+                if not 0 < total <= 40000 or total < .9 * baseline or not rows or len(rows) > params['limit']:
+                    raise Unavailable('道具目录条数异常')
+                reached = False
+                for row in rows:
+                    key = row['key']
+                    if (not row['wbl_tradable'] or not re.fullmatch('[a-z]+_[0-9]+', key)
+                            or not key.startswith(domain + '_') or key in seen):
+                        raise Unavailable('道具编号校验失败')
+                    seen.add(key)
+                    if key in known:
+                        reached = True
+                        continue
+                    name, icon, aliases = row['name'], row['icon_id'], row['aliases']
+                    if (not isinstance(name, str) or not name.strip() or len(name) > 128
+                            or type(icon) is not int or not 0 < icon <= 1000000
+                            or not isinstance(aliases, list)
+                            or not all(isinstance(a, str) and len(a) <= 256 for a in aliases)):
+                        raise Unavailable('道具记录校验失败')
+                    additions[key] = dict(key=key, name=name, icon=icon, aliases=aliases, kind=domain)
+                    added += 1
+                # 新增条目也可能复用较早的编号。仅在数量增长仍未对齐时继续查找。
+                remaining = total - baseline - added
+                if (reached and remaining <= 0) or len(seen) == total:
+                    break
+                if not data.get('nextCursor') or len(seen) > total:
+                    raise Unavailable('道具目录分页不完整')
+                params['cursor'] = data['nextCursor']
+                params['limit'] = 25 if reached else min(25, max(1, remaining))
+            progress(f'发现 {len(additions)} 件新道具')
+        return additions
 
     def icon(self, number):
         from PIL import Image

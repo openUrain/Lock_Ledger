@@ -172,6 +172,20 @@ body.light .prefs {
   border: 2px solid var(--swatch);
 }
 .profit-row strong { font-variant-numeric: tabular-nums; font-size: 17px; font-weight: 600; text-align: right; }
+#catalog-refresh {
+  min-height: 36px; padding: 8px 15px; border-radius: 8px; font-size: 14px;
+  background: var(--action); color: var(--action-ink);
+}
+#catalog-refresh:enabled:hover { background: var(--action-hover); }
+#catalog-refresh:disabled { background: var(--soft); color: var(--muted); cursor: default; }
+#catalog-status, .catalog-note { color: var(--muted); font-size: 14px; line-height: 1.65; }
+#sync-state { margin: 20px 0; border-top: 1px solid var(--line); }
+#sync-state > div {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
+  padding: 14px 0; border-bottom: 1px solid var(--line);
+}
+#sync-state dt { color: var(--ink2); }
+#sync-state dd { text-align: right; font-variant-numeric: tabular-nums; user-select: text; }
 .prefs .about { display: flex; gap: 18px; align-items: center; margin-top: 40px; font-weight: 600; font-size: 20px; }
 .about p { font-weight: 400; margin-top: 5px; }
 #prefs-error { color: var(--red); margin-top: 8px; font-size: 14px; }
