@@ -662,7 +662,9 @@ class Market:
                 if (scope == 'detail' and self.relay and row[1] and row[0] <= row[1]
                         and row[2] in (None,'{}')):
                     saved = self.conn.execute('SELECT payload FROM quotes WHERE key=?',(key,)).fetchone()
-                    missing = not saved or 'trend' not in json.loads(saved[0])
+                    quote = json.loads(saved[0]) if saved else {}
+                    missing = ('trend' not in quote or
+                               quote.get('listingTime',0)<quote.get('quoted',0))
                 if not missing:
                     return {'started':False}
             with self.conn as conn:

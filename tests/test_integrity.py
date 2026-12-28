@@ -135,6 +135,18 @@ class Published(TestCase):
                 self.assertEqual(api.query({},'market')['singles'][KEY]['low'],79900)
                 self.assertEqual(api.query({'days':[day]},'daily')[str(day)]['rows'][NAME],[79900,1,NOW])
 
+    def test_newer_board_requires_fresh_details_within_hour(self):
+        import time
+        now = int(time.time())
+        self.c.singles[KEY] = dict(quoted=now-1800,listingTime=now-1800,count=1,low=77500,prices=[77500])
+        self.c.boards['market'] = dict(started=now-900,finished=now,rows={NAME:dict(low=79900,count=2)})
+        for _ in range(2):
+            row = self.g.query(dict(keys=[KEY]),'detail')[KEY]
+            self.assertTrue(row['pending'])
+            self.assertEqual(row['quote']['low'],79900)
+            self.assertNotIn('prices',row['quote'])
+        self.assertEqual(self.g.tasks.qsize(),1)
+
     def test_returning_key_reuses_current_file_after_absent_restart(self):
         name = '临时上架·回归'
         rows = self.c.boards['market']['rows'] | {name:dict(low=2100,count=2)}
@@ -255,6 +267,21 @@ class Sync(LedgerCase):
         self.assertEqual(calls[-1],[day])
         self.assertEqual(m.quotes()[KEY]['average'],10000)
         self.assertIn('在售',info['noticeError'])
+
+    def test_newer_board_invalidates_recent_full_details(self):
+        m = self.m
+        m.relay = Relay()
+        m.store({KEY:dict(quoted=NOW-1800,listingTime=NOW-1800,low=77500,count=1,prices=[77500],
+                          referenceTime=NOW-1800,samples=1,average=75800,trend=[])})
+        with m.conn as conn:
+            conn.execute("INSERT INTO jobs(id,attempt,success,info) VALUES(?,?,?,?)",
+                         ('detail:'+KEY,NOW-1800,NOW-1800,'{}'))
+        with patch('market.threading.Thread') as worker:
+            self.assertFalse(m.start_job('detail',KEY)['started'])
+            m.apply_snapshot({NAME:dict(low=79900,count=2)},NOW-900)
+            self.assertTrue(m.start_job('detail',KEY)['started'])
+            self.assertFalse(m.start_job('detail',KEY)['started'])
+            worker.return_value.start.assert_called_once()
 
     def test_slow_hot_item_and_cache_do_not_end_wait_early(self):
         m = self.m

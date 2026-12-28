@@ -195,6 +195,10 @@ class Gateway:
                 q = c.history_quote(key)
             else:
                 q = merge(c.singles.get(key,{}),c.cached(c.state/(key+'.json')))
+                # 一小时内也可能已发布更新的全表，旧明细只能作为上次观测。
+                board = c.boards.get('market')
+                if op=='detail' and 'prices' in q and board and board['started']>q.get('listingTime',0):
+                    q = merge(q,snapshot_quote(c.products[key],board))
                 if op=='focus':
                     for source in ('market','publicity'):
                         board = c.boards.get(source)
