@@ -155,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
             start = b'<body class="light" data-start-theme="light">' if host.light else b'<body data-start-theme="dark">'
             body = body.replace(b"<body>", start, 1)
         if path == "/settings.html" and getattr(self.server, "preview", False):
-            body = body.replace("版本 1.3.9</p>".encode(), "版本 1.3.9 · 默认区服预览</p>".encode())
+            body = body.replace("版本 1.3.10</p>".encode(), "版本 1.3.10 · 默认区服预览</p>".encode())
         if path == "/index.html" and getattr(self.server, "preview", False):
             body = body.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-preview-tab="accounts">', 1)
             body = body.replace("<title>Lock账本</title>".encode(), "<title>Lock账本 · 功能预览</title>".encode())

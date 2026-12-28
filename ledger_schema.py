@@ -164,7 +164,7 @@ def before_install(database):
         _check(conn)
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         columns = _columns(conn, tables)
-        saved = backup(database, "before-install-1.3.9")
+        saved = backup(database, "before-install-1.3.10")
         _verify_original(conn, saved, columns)
         backup_settings(path.parent,Path(saved).stem)
         return Path(saved)

@@ -1,5 +1,5 @@
 ﻿#define MyAppName "Lock账本"
-#define MyAppVersion "1.3.9"
+#define MyAppVersion "1.3.10"
 #define MyAppExeName "LockLedger.exe"
 #ifndef AppSource
   #define AppSource "dist\LockLedger"
