@@ -109,6 +109,7 @@ class PublicFeed:
                 counts[domain] += 1
         additions = {}
         for domain, baseline in sorted(counts.items()):
+            scan_all = reconcile is True or reconcile == domain
             params = {'limit': 1, 'wbl_tradable': 'true', 'domain': domain}
             seen = set()
             added = 0
@@ -138,12 +139,12 @@ class PublicFeed:
                     added += 1
                 # 新增条目也可能复用较早的编号。仅在数量增长仍未对齐时继续查找。
                 remaining = total - baseline - added
-                if (not reconcile and reached and remaining <= 0) or len(seen) == total:
+                if (not scan_all and reached and remaining <= 0) or len(seen) == total:
                     break
                 if not data.get('nextCursor') or len(seen) > total:
                     raise Unavailable('道具目录分页不完整')
                 params['cursor'] = data['nextCursor']
-                params['limit'] = 25 if reached or reconcile else min(25, max(1, remaining))
+                params['limit'] = 25 if reached or scan_all else min(25, max(1, remaining))
             else:
                 raise Unavailable('目录超出分页限制')
             progress(f'发现 {len(additions)} 件新道具')

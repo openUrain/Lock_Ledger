@@ -135,6 +135,51 @@ class Published(TestCase):
                 self.assertEqual(api.query({},'market')['singles'][KEY]['low'],79900)
                 self.assertEqual(api.query({'days':[day]},'daily')[str(day)]['rows'][NAME],[79900,1,NOW])
 
+    def test_returning_key_reuses_current_file_after_absent_restart(self):
+        name = '临时上架·回归'
+        rows = self.c.boards['market']['rows'] | {name:dict(low=2100,count=2)}
+        self.c.boards['market']['rows'] = rows
+        self.c.reindex()
+        old = next(k for k,p in self.c.products.items() if p['name']==name)
+        with patch.object(self.c.feed,'reference',return_value=dict(samples=0,average=None)):
+            original = self.c.history(old,False)['quote']
+        again = Collector(self.root)
+        self.assertNotIn(old,again.products)
+        again.boards['market']['rows'] = rows
+        again.reindex()
+        with patch.object(again.feed,'reference',side_effect=AssertionError) as upstream:
+            self.assertEqual(again.history(old,False)['quote'],original)
+            upstream.assert_not_called()
+        self.assertEqual(Gateway(again,workers=0).query(dict(keys=[old]),'focus')[old]['state'],'empty')
+
+    def test_promoted_reference_survives_restart_and_only_live_keys_count(self):
+        c = self.c
+        name, new = '初次挂牌·礼盒', 'bundle_999991'
+        rows = c.boards['market']['rows']
+        c.boards['market']['rows'] = rows | {name:dict(low=2100,count=2)}
+        c.reindex()
+        key = next(k for k,p in c.products.items() if p['name']==name)
+        with patch.object(c.feed,'reference',return_value=dict(samples=1,average=2100,trend=[2100])):
+            original = c.history(key,False)['quote']
+        c.boards['market']['rows'] = rows
+        c.reindex()
+        self.assertNotIn(key,self.g.summary()['references'])
+        self.assertEqual(self.g.summary()['coverage']['current'],0)
+        c.boards['market']['rows'] = rows | {name:dict(low=2100,count=2)}
+        c.reindex()
+        item = dict(name=name,key=new,kind='bundle',icon=604,aliases=[])
+        with patch.object(c.feed,'exterior',return_value={new:item}):
+            c.collect('catalog')
+        for service in (c,Collector(self.root)):
+            api = Gateway(service,workers=0)
+            self.assertNotIn(key,api.summary()['references'])
+            for request in (key,new):
+                res = api.query(dict(keys=[request]),'history')[request]
+                self.assertEqual((res['canonical'],res['state'],res['quote']),(new,'complete',original))
+            with patch.object(service.feed,'reference',side_effect=AssertionError) as upstream:
+                self.assertEqual(service.history(new,False)['quote'],original)
+                upstream.assert_not_called()
+
     def test_expired_key_isolated_and_queue_has_real_history_states(self):
         invalid = 'listed_'+'a'*24
         valid = list(self.c.products)[:40]

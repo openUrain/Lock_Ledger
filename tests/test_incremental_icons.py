@@ -45,6 +45,36 @@ class IncrementalIcons(TestCase):
             with patch.object(feed,'read',return_value=invalid),self.assertRaises(Unavailable):
                 feed.exterior(lambda _:None, {'part_5','part_1'})
 
+    def test_daily_scan_rotates_domains_and_resumes_after_timeout(self):
+        with TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            c = Collector(state)
+            seen = []
+            def load(url, params):
+                domain = params['domain']
+                if 'cursor' in params:
+                    seen.append(domain)
+                    if len(seen)==2:
+                        raise TimeoutError
+                    return page(2,[domain+'_1'])
+                return page(2,[domain+'_3'],1)
+            def run(service):
+                service.catalog = {key:dict(key=key,name=key,icon=604,aliases=[],kind=key.split('_')[0])
+                                   for key in ('hair_3','hair_1','part_3','part_1')}
+                with patch.object(service.feed,'read',side_effect=load):
+                    service.collect('catalog')
+            run(c)
+            self.assertEqual(seen,['hair'])
+            old = c.boards['catalog']
+            run(c)
+            self.assertIn('失败',c.status['catalog'])
+            self.assertEqual(c.boards['catalog'],old)
+            c = Collector(state)
+            run(c)
+            run(c)
+            self.assertEqual(seen,['hair','part','part'])
+            self.assertGreater(c.boards['catalog']['reconciled'],0)
+
     def test_server_keeps_last_snapshot_and_only_sends_additions(self):
         with TemporaryDirectory() as tmp:
             service = Collector(Path(tmp))

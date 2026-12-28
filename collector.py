@@ -93,6 +93,7 @@ class Collector:
         self.singles = {}
         self.history_failures = {}
         self.references = {}
+        self.history_sources = {}
         self.wake = {k:threading.Event() for k in ('market','publicity','catalog')}
         self.catalog_ready = threading.Event()
         self.boards = {}
@@ -129,9 +130,10 @@ class Collector:
                 continue
             if path.name == key+'.history.json':
                 q = self.cached(path)
-                if key==target and self.valid_history(q):
-                    if not self.needs_review(key,q):
-                        self.index_history(key,q)
+                if key!=target and not key.startswith('listed_'):
+                    continue
+                if self.valid_history(q) and not self.needs_review(target,q):
+                    self.index_history(key,q)
             elif path.name == key+'.json':
                 self.record_single(target,self.cached(path))
 
@@ -186,12 +188,26 @@ class Collector:
     def market_day():
         return beijing_day(now())
 
+    def history_quote(self, key):
+        # 转正后沿用有效临时键的完整趋势，下一次有效更新再写入正式键。
+        source = self.history_sources.get(key,key)
+        q = self.cached(self.state / (source+'.history.json'))
+        if not self.valid_history(q) or self.needs_review(key,q):
+            return {}
+        return q
+
     def index_history(self, key, quote):
         with self.guard:
+            source = key
             key = self.redirects.get(key,key)
-            if key not in self.products or quote.get('referenceTime',0)<self.references.get(key,{}).get('referenceTime',0):
+            prior = self.references.get(key,{}).get('referenceTime',0)
+            observed = quote.get('referenceTime',0)
+            if key not in self.products or observed<prior:
+                return
+            if observed==prior and source!=key and self.history_sources.get(key)==key:
                 return
             self.history_failures.pop(key,None)
+            self.history_sources[key] = source
             self.references[key] = {k:quote[k] for k in
                 ('referenceTime','average','samples','high','bottom') if k in quote}
 
@@ -258,7 +274,7 @@ class Collector:
             if old in self.singles:
                 self.record_single(new,self.singles.pop(old))
             if old in self.references:
-                self.index_history(new,self.references.pop(old))
+                self.index_history(self.history_sources.pop(old,old),self.references.pop(old))
         self.icons = {v['icon'] for v in items.values() if v.get('icon')}
 
     def collect(self, group):
@@ -272,8 +288,14 @@ class Collector:
             if group == 'catalog':
                 self.catalog_ready.clear()
                 old = self.boards.get(group,{})
-                reconcile = started-old.get('reconciled',0)>=86400
-                updates = self.feed.exterior(progress,self.catalog,reconcile=reconcile)
+                # 每轮只深查一个到期分类，其余照常增量，超时不重扫已完成的分类。
+                domains = {k.partition('_')[0] for k in self.catalog if not k.startswith(('listed_','goods_'))}
+                checked = {d:old.get('checkedDomains',{}).get(d,old.get('reconciled',0)) for d in domains}
+                due = min((d for d in domains if started-checked[d]>=86400),
+                          key=lambda d:(checked[d],d),default=None)
+                updates = self.feed.exterior(progress,self.catalog,reconcile=due)
+                if due:
+                    checked[due] = started
                 new = {k:v for k,v in updates.items() if k not in self.catalog}
                 rows = self.catalog | new
                 pending = set(old.get('missingIcons',[])) | ({v['icon'] for v in new.values()}-self.icons)
@@ -284,7 +306,7 @@ class Collector:
                     except (Unavailable,OSError,ValueError):
                         pass
                 board = dict(started=started,finished=now(),rows=rows,missingIcons=sorted(pending),
-                             reconciled=started if reconcile else old.get('reconciled',0))
+                             checkedDomains=checked,reconciled=min(checked.values(),default=0))
             else:
                 rows = self.feed.market(progress,publicity=group=='publicity',audit=audit)
                 if group == 'market':
@@ -360,9 +382,7 @@ class Collector:
     def history(self, key, manual):
         with self.locks['history-'+key]:
             path = self.state / (key+'.history.json')
-            q = self.cached(path)
-            if not self.valid_history(q) or self.needs_review(key,q):
-                q = {}
+            q = self.history_quote(key)
             started = now()
             if not self.current_history(q) or (manual and started-q.get('referenceTime',0) >= 60):
                 try:
@@ -374,6 +394,9 @@ class Collector:
                     self.history_failures[key] = now()
                     print('history retained',type(exc).__name__,flush=True)
                     return dict(quote=q,failed=['参考价'])
+            elif key not in self.references:
+                # 重启时暂未挂牌，重新上架后复用当期文件并恢复摘要。
+                self.index_history(self.history_sources.get(key,key),q)
             return dict(quote=q,failed=[])
 
     def fetch(self, key, detail, manual):
@@ -429,7 +452,7 @@ class Collector:
     def reply(self, request):
         op = request['op']
         if op == 'status':
-            return dict(status=self.status.copy(),rounds=self.rounds,historyFailures=len(self.history_failures),
+            return dict(status=self.status.copy(),rounds=self.rounds,historyFailures=len(self.products.keys() & self.history_failures.keys()),
                          queue=self.queue_stats() if hasattr(self,'queue_stats') else {},boards={n:[v['finished'],len(v['rows'])]
                          for n,v in self.boards.copy().items()})
         if op in ('publicity','market','catalog'):

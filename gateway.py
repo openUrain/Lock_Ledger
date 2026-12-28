@@ -99,7 +99,7 @@ class Gateway:
         with self.lock:
             return dict(counts=dict(self.counts),waiting=self.tasks.qsize(),active=len(self.active),
                         oldest=min(self.since.values(),default=None),
-                        failures=[k for tag,k in self.failed if tag=='history'][:20])
+                        failures=[k for tag,k in self.failed if tag=='history' and k in self.c.products][:20])
 
     def work(self):
         while True:
@@ -152,10 +152,12 @@ class Gateway:
 
     def summary(self):
         with self.c.guard:
-            return dict(references=self.c.references.copy(),singles=self.c.summaries(),
+            references = {k:q for k,q in self.c.references.items() if k in self.c.products}
+            return dict(references=references,singles=self.c.summaries(),
                         dailyVersions=self.c.archive.versions(self.c.market_day()),
-                        coverage=dict(total=len(self.c.products),failed=len(self.c.history_failures),
-                            current=sum(self.c.current_history(q) for q in self.c.references.values())))
+                        coverage=dict(total=len(self.c.products),
+                            failed=len(self.c.products.keys() & self.c.history_failures.keys()),
+                            current=sum(self.c.current_history(q) for q in references.values())))
 
     def query(self, req, op):
         c = self.c
@@ -190,9 +192,7 @@ class Gateway:
             tag = operation,key
             history = c.references.get(key,{})
             if op=='history':
-                q = c.cached(c.state/(key+'.history.json'))
-                if not c.valid_history(q) or c.needs_review(key,q):
-                    q = {}
+                q = c.history_quote(key)
             else:
                 q = merge(c.singles.get(key,{}),c.cached(c.state/(key+'.json')))
                 if op=='focus':
