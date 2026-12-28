@@ -607,6 +607,9 @@ class Market:
         with self.lock:
             saved = self.conn.execute('SELECT observed,size FROM snapshots WHERE source=?',(source,)).fetchone()
             if saved and saved[0]>started:
+                # 全表和直查使用独立观测时钟。恢复连接时旧全表也可能携带新直查。
+                if singles and not publicity:
+                    self.store({k:q for k,q in singles.items() if k in self.products},alerts=alerts)
                 return dict(covered=saved[1],observed=saved[0])
             version = (started,finished,upstream,self.version,hashlib.sha256(dump(quotes).encode()).digest())
             if not direct and saved and saved[0]==started and self.board_versions.get(source)==version:

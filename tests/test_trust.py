@@ -120,6 +120,15 @@ class Trust(LedgerCase):
         again.store({KEY:direct(t+13,77500)})
         self.assertEqual(again.status()['unread'],2)
 
+    def test_older_board_still_delivers_new_single_after_reconnect(self):
+        m,t = self.m,self.t
+        m.apply_snapshot({NAME:dict(low=79900,count=398)},t,singles={KEY:direct(t)})
+        self.rule()
+        m.apply_snapshot({NAME:dict(low=75000,count=1)},t-10,singles={KEY:direct(t+1,77500,420)})
+        row = m.view('watch')['rows'][0]
+        self.assertEqual(row['snapshot']['start'],t)
+        self.assertEqual((row['currentLow'],row['verifiedTime'],m.status()['unread']),(77500,t+1,1))
+
     def test_verified_crossing_only(self):
         m,t=self.m,self.t
         self.rule()
