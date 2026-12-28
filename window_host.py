@@ -185,8 +185,13 @@ class WindowHost:
             self.exiting = True
             self.dispose_tray()
 
+        def request_close(*_):
+            # WebView2 的关闭事件不需要再往已销毁的页面回传结果。
+            self.dispatch(form.Close)
+
         def webview_ready(sender, args):
             if args.IsSuccess:
+                sender.CoreWebView2.WindowCloseRequested += request_close
                 try:
                     sender.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = True
                     self.native_drag = True

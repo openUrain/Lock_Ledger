@@ -65,6 +65,7 @@ const WindowControls = (() => {
   }
 
   function action(name) {
+    if (name === 'close') return window.close();
     api?.window_action(name).catch(() => toast('窗口操作未完成，请重试。', true));
   }
 
