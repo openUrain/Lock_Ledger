@@ -1,5 +1,5 @@
 ﻿#define MyAppName "Lock账本"
-#define MyAppVersion "1.2.4"
+#define MyAppVersion "1.3.1"
 #define MyAppExeName "LockLedger.exe"
 #ifndef AppSource
   #define AppSource "dist\LockLedger"
@@ -12,7 +12,7 @@
 AppId={{A1B2C3D4-5E6F-4A7B-8C9D-0E1F2A3B4C5D}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-VersionInfoVersion=1.2.4.0
+VersionInfoVersion={#MyAppVersion}.0
 AppPublisher=Lock Ledger
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 UsePreviousAppDir=yes
@@ -22,7 +22,7 @@ DefaultGroupName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 SetupIconFile=icon.ico
 OutputDir=installer
-OutputBaseFilename=LockLedgerSetup-1.2.4
+OutputBaseFilename=LockLedgerSetup-{#MyAppVersion}
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
@@ -92,7 +92,7 @@ begin
           Log('No previous ledger. Setup will not create a database.');
         end else begin
           if (ExtractFileName(Name) <> Name) or
-             (Pos('-before-install-1.2.4-', Name) = 0) or (ExtractFileExt(Name) <> '.db') then Exit;
+             (Pos('-before-install-{#MyAppVersion}-', Name) = 0) or (ExtractFileExt(Name) <> '.db') then Exit;
           if not FileExists(Database) or not FileExists(AddBackslash(BackupFolder('')) + Name) then Exit;
           BackupName := Name;
           Log('Verified ledger backup: ' + Name);

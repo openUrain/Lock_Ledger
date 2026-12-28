@@ -151,7 +151,7 @@ function jobLabels(status) {
   document.querySelectorAll('.progress-note').forEach(node => {
     const cached = JSON.parse(basic.info || '{}');
     node.textContent = (basic.progress || issue(basic)) + '　爱剑三在售快照　' + timeLabel(cached.marketTime || basic.success);
-    node.title = cached.publicityTime ? 'OVH 公示快照　' + timeLabel(cached.publicityTime) : '';
+    node.title = cached.publicityTime ? '公示快照　' + timeLabel(cached.publicityTime) : '';
   });
 }
 

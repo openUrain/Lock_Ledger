@@ -199,6 +199,8 @@ class Market:
                     fields = {k:v for k,v in fields.items() if k not in ('referenceTime','trend','average','samples','high','bottom')}
                 if fields.get('listingTime',0) < quote.get('listingTime',0):
                     fields = {k:v for k,v in fields.items() if k not in ('listingTime','prices')}
+                if fields.get('referenceTime',0) > quote.get('referenceTime',0) and 'trend' not in fields:
+                    quote.pop('trend',None)
                 quote.update(fields)
                 conn.execute('INSERT OR REPLACE INTO quotes VALUES(?,?)', (key, dump(quote)))
                 if key in watched:
@@ -331,23 +333,17 @@ class Market:
         keys = list(dict.fromkeys(keys))
         result = {}
         failures = []
-        for pos in range(0,len(keys),8):
-            progress(f'OVH · 重点外观 {pos+1} / {len(keys)}')
-            try:
-                batch = keys[pos:pos+8]
-                rows = self.relay.call('focus',keys=batch,manual=manual,timeout=135)
-                self.store({key:rows[key]['quote'] for key in batch if key in rows})
-            except (Unavailable, OSError):
-                failures.append('重点外观')
-                break
         for group,label in [('publicity','公示'),('market','在售')]:
-            progress('OVH · 读取'+label+'快照')
+            progress('读取'+label+'快照')
             try:
                 data = self.relay.call(group,manual=manual)
                 board = data['board']
                 if not board or not board['rows']:
                     raise Unavailable('暂无快照')
                 self.apply_snapshot(board['rows'],board['started'],publicity=group=='publicity')
+                if group == 'market':
+                    references = data.get('references',{})
+                    self.store({k:q for k,q in references.items() if k in self.products and q.get('referenceTime')})
                 result[group+'Time'] = board['finished']
                 result[group+'Status'] = data['status']
                 if '失败' in data['status']:
@@ -355,17 +351,31 @@ class Market:
             except (Unavailable, OSError):
                 failures.append(label)
         if not result:
-            raise Unavailable('OVH 快照暂不可用，已保留缓存，请检查 ssh ovh')
+            raise Unavailable('无法连接行情服务，已保留本地缓存')
+        # 快照先入库。只为还缺参考价的已匹配商品申请优先补采。
+        with self.lock:
+            quotes = self.quotes()
+            missing = [k for k in keys if not quotes.get(k,{}).get('referenceTime')]
+        for pos in range(0,min(160,len(missing)),8):
+            batch = missing[pos:pos+8]
+            progress(f'正在补充参考价 {pos+1} / {len(missing)}')
+            try:
+                rows = self.relay.call('focus',keys=batch,manual=manual,timeout=10)
+                self.store({k:rows[k]['quote'] for k in batch if k in rows and rows[k]['quote']})
+            except (Unavailable,OSError):
+                failures.append('重点外观')
+                break
         if failures:
             result['noticeError'] = '、'.join(failures)+'未更新'
         return result
 
     def remote_detail(self, key, progress, manual):
-        progress('OVH · 读取每日参考价')
+        progress('读取每日参考价')
         failures = []
         received = False
+        pending = []
         for op,label in [('history','参考价'),('detail','挂牌明细')]:
-            progress('OVH · 读取'+label)
+            progress('读取'+label)
             try:
                 result = self.relay.call(op,keys=[key],manual=manual,timeout=180).get(key)
                 if not result or not result['quote']:
@@ -373,11 +383,26 @@ class Market:
                     continue
                 self.store({key:result['quote']})
                 failures.extend(result['failed'])
+                if result.get('pending'):
+                    pending.append((op,label))
                 received = True
             except (Unavailable,OSError):
                 failures.append(label)
+        # 先显示缓存，后台补采期间最多再读取三次，关闭窗口时立刻结束等待。
+        for delay in (3,5,8):
+            if not pending or self.stop.wait(delay):
+                break
+            for op,label in pending.copy():
+                try:
+                    result = self.relay.call(op,keys=[key],manual=False,timeout=8).get(key)
+                    if result and result['quote'] and not result.get('pending'):
+                        self.store({key:result['quote']})
+                        pending.remove((op,label))
+                except (Unavailable,OSError):
+                    pass
+        failures.extend(label for _,label in pending)
         if not received:
-            raise Unavailable('无法读取 OVH 详情，保留缓存，请检查 ssh ovh')
+            raise Unavailable('暂时无法读取详情，已保留本地缓存')
         if failures:
             return {'noticeError':'、'.join(dict.fromkeys(failures))+'未更新'}
         return {}
@@ -389,8 +414,11 @@ class Market:
             job = 'detail:' + key if scope == 'detail' else scope
             if self.stop.is_set() or job in self.running:
                 return {'started':False}
-            row = self.conn.execute('SELECT attempt,success,info FROM jobs WHERE id=?',(job,)).fetchone()
-            if not manual and scope != 'catalog' and row and stamp() - max(row[0],row[1] or 0) < 3600:
+            row = self.conn.execute('SELECT attempt,success,info,error FROM jobs WHERE id=?',(job,)).fetchone()
+            interval = 300 if scope == 'basic' and self.relay else 3600
+            if row and (row[3] or 'noticeError' in (row[2] or '')):
+                interval = 60
+            if not manual and scope != 'catalog' and row and stamp() - max(row[0],row[1] or 0) < interval:
                 # 升级旧缓存时首开补趋势；没有样本的完整序列仍执行一小时间隔。
                 missing = False
                 if (scope == 'detail' and self.relay and row[1] and row[0] <= row[1]
@@ -458,8 +486,15 @@ class Market:
         self.relay = self.feed = Relay()
         def monitor():
             self.start_job('catalog')
+            self.start_job('basic', manual=True)
             while not self.stop.is_set():
                 self.start_job('basic')
+                with self.lock:
+                    if self.stop.is_set():
+                        return
+                    retry = self.conn.execute("SELECT 1 FROM jobs WHERE id='catalog' AND error IS NOT NULL AND attempt<=?",(stamp()-300,)).fetchone()
+                if retry:
+                    self.start_job('catalog')
                 self.check_monitored()
                 self.stop.wait(15)
         threading.Thread(target=monitor,daemon=True).start()

@@ -1,0 +1,31 @@
+lock-api.openurain.com {
+    bind 51.79.164.214
+    @health {
+        method GET
+        path /healthz
+    }
+    @query {
+        method POST
+        path /api/v1/query
+    }
+    route {
+        request_body {
+            max_size 2048
+        }
+        header {
+            X-Content-Type-Options nosniff
+            -Server
+        }
+        encode gzip
+        reverse_proxy @health 127.0.0.1:18764
+        reverse_proxy @query 127.0.0.1:18764 {
+            header_up -Authorization
+            header_up -Cookie
+            transport http {
+                dial_timeout 2s
+                response_header_timeout 8s
+            }
+        }
+        respond 404
+    }
+}

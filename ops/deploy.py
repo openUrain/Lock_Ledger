@@ -4,9 +4,13 @@ import subprocess
 import hashlib
 import io
 import tarfile
+import tempfile
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ('sources.py','public_catalog.py','collector.py','catalog/seed.json',
+WHEEL = 'waitress-3.0.2-py3-none-any.whl'
+SHA = 'c56d67fd6e87c2ee598b76abdd4e96cfad1f24cacdea5078d382b1f9d7b5ed2e'
+FILES = ('gateway.py','sources.py','public_catalog.py','collector.py','catalog/seed.json',
          'catalog/preview.json','catalog/publicity.json','ops/lock-ledger.service')
 INSTALL = r"""
 set -eu
@@ -23,7 +27,7 @@ if [ ! -d "$dest" ]; then
  chmod 755 "$stage"
  cd "$stage"
  sha256sum --check checksums
- /usr/bin/python3 -B -c 'from collector import Collector; import tempfile; from pathlib import Path; tmp=tempfile.TemporaryDirectory(); c=Collector(Path(tmp.name)); assert len(c.products)>1000'
+ PYTHONPATH="$stage/waitress-3.0.2-py3-none-any.whl" /usr/bin/python3 -B -c 'import waitress, gateway; from collector import Collector; import tempfile; from pathlib import Path; tmp=tempfile.TemporaryDirectory(); c=Collector(Path(tmp.name)); assert len(c.products)>1000'
  mv "$stage" "$dest"
 fi
 previous=$(readlink "$base/current" || true)
@@ -36,8 +40,11 @@ activate(){
  systemctl restart lock-ledger
 }
 activate "$dest"
-sleep 2
-if ! systemctl is-active --quiet lock-ledger; then
+for i in 1 2 3 4 5 6 7 8 9 10; do
+ sleep 1
+ if curl -fs --max-time 2 http://127.0.0.1:18764/healthz >/dev/null; then break; fi
+done
+if ! systemctl is-active --quiet lock-ledger || ! curl -fs --max-time 2 http://127.0.0.1:18764/healthz; then
  if [ -n "$previous" ]; then activate "$previous"; fi
  exit 13
 fi
@@ -47,6 +54,13 @@ echo "active=$dest previous=$previous"
 
 def deploy():
     data={name:(ROOT/name).read_bytes() for name in FILES}
+    with tempfile.TemporaryDirectory() as folder:
+        subprocess.run([sys.executable,'-m','pip','download','--disable-pip-version-check',
+                        '--only-binary=:all:','--no-deps','-d',folder,'waitress==3.0.2'],check=True)
+        wheel = (Path(folder)/WHEEL).read_bytes()
+        if hashlib.sha256(wheel).hexdigest() != SHA:
+            raise ValueError('Waitress checksum mismatch')
+        data[WHEEL] = wheel
     data['checksums']=''.join(hashlib.sha256(v).hexdigest()+'  '+k+'\n' for k,v in data.items()).encode()
     release=hashlib.sha256(data['checksums']).hexdigest()[:16]
     payload=io.BytesIO()

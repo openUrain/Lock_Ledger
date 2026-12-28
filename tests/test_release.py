@@ -71,6 +71,7 @@ assert not db.server_tags() and not item_art.choices()
                 self.assertEqual(len(files), count)
                 saved = self.path.parent / "backups" / result.stdout.strip()
                 self.assertIn(saved, files)
+                self.assertIn("-before-install-1.3.1-", saved.name)
                 with closing(sqlite3.connect(saved.as_uri() + "?mode=ro&immutable=1", uri=True)) as copy:
                     self.assertEqual(copy.execute("PRAGMA integrity_check").fetchone(), ("ok",))
                     self.assertEqual(copy.execute("SELECT * FROM extra").fetchall(), [(b"\x00\xad\xff",)])
