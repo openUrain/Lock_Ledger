@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -78,7 +79,8 @@ class RemoteTests(LedgerCase):
     def test_separate_history_and_listing(self):
         q=price_history({date(2026,12,20):[22000]},date(2026,12,26))
         self.m.relay.call.side_effect=[{self.key:dict(quote=dict(q,referenceTime=999),failed=[])},
-                                      {self.key:dict(quote=dict(count=1,noticeCount=9,prices=[33300],low=33300,quoted=99),failed=[])}]
+                                      {self.key:dict(quote=dict(count=1,noticeCount=9,noticeTime=int(time.time()),
+                                                                prices=[33300],low=33300,quoted=99),failed=[])}]
         self.m.remote_detail(self.key,lambda m:None,False)
         current=self.m.view('detail',self.key)['rows'][0]
         self.assertEqual(current['trend'][-1]['price'],22000)

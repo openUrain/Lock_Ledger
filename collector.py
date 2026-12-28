@@ -177,8 +177,6 @@ class Collector:
     def load_state(self,name):
         path = self.state/name
         for candidate in (path,path.with_suffix('.bak')):
-            if not candidate.is_file():
-                continue
             try:
                 raw = candidate.read_bytes()
                 value = json.loads(raw)
@@ -208,6 +206,8 @@ class Collector:
                 if candidate!=path:
                     self.status[name[:-5]] = '缓存损坏，使用上次有效副本'
                 return value
+            except FileNotFoundError:
+                continue
             except OSError as exc:
                 self.problem(name,exc)
             except (ValueError,KeyError,TypeError,AttributeError,OverflowError,RecursionError) as exc:
@@ -356,10 +356,11 @@ class Collector:
         return dict(board,rows=rows,rawDifferences=changed)
 
     def record_board(self,board,replay=None):
-        # 兼容带原始时标的单品文件晚于启动到达。
-        for path in self.state.glob('*.json'):
-            if path.stem in self.products and path.stem not in self.singles:
-                self.record_single(path.stem,self.cached(path),replay)
+        # 启动重放已读过所有单品，运行中才检查晚到的文件。
+        if replay is None:
+            for path in self.state.glob('*.json'):
+                if path.stem in self.products and path.stem not in self.singles:
+                    self.record_single(path.stem,self.cached(path))
         rows = {}
         instant = snapshot_time(board)
         for name, q in board['rows'].items():
