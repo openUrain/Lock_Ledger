@@ -48,9 +48,22 @@ class Coverage(TestCase):
                       [page(1,first),page(3,first)], [page(1,first,101),page(2,[],101)]):
             with patch.object(feed,'read',side_effect=pages), self.assertRaises(Unavailable):
                 feed.reference(NAME)
+        repeated = page(2,first,200)
+        with patch.object(feed,'read',side_effect=[page(1,first,200),repeated,repeated]), self.assertRaises(Unavailable):
+            feed.reference(NAME)
         more = [first[-1],dict(row,recordId=101),row,row,dict(row,sourceType='N')]
         with patch.object(feed,'read',side_effect=[page(1,first,105),page(2,more,105)]):
             self.assertEqual(feed.reference(NAME)['samples'],103)
+
+    def test_collapse_needs_independent_evidence(self):
+        feed = PublicFeed()
+        products = [dict(name=n,referenceName=n) for n in (NAME,'念头通达礼盒')]
+        def page(n):
+            return dict(current=1,total=n,records=[dict(tradeStatus=5,priceNum=200)]*n)
+        for count,expected in [(1,False),(0,True)]:
+            with patch.object(feed,'read',side_effect=[page(1),page(1),page(0)]), patch.object(
+                    feed,'listing',return_value=dict(count=count)):
+                self.assertEqual(feed.confirm_collapse(False,dict(root=1),products),expected)
 
     def test_daily_reconciliation_finds_second_item(self):
         feed = PublicFeed()
@@ -112,6 +125,49 @@ class Published(TestCase):
         self.c = Collector(self.root)
         self.g = Gateway(self.c,workers=0)
 
+    def test_published_only_replay_and_diagnostic_recovery(self):
+        from collector import publish
+        rows = self.c.boards['market']['rows'] | {NAME:dict(low=88800,count=125)}
+        day = daily_market.beijing_day(NOW)
+        def fail(path,data):
+            if path.name=='market.json':
+                raise OSError
+            publish(path,data)
+        with patch('collector.now',return_value=NOW), patch.object(self.c.feed,'market',return_value=rows):
+            with patch('collector.publish',side_effect=fail):
+                self.c.collect('market')
+                self.assertEqual(self.c.archive.read([day],day),{})
+            with patch.object(self.c.archive,'record',side_effect=OSError):
+                self.c.collect('market')
+            self.assertTrue(self.c.rounds['market'][-1]['accepted'])
+            self.assertIn('待补',self.c.status['market'])
+            restart = Collector(self.root)
+            self.assertEqual(restart.archive.read([day],day)[str(day)]['rows'][NAME],[88800,125,NOW])
+            self.assertEqual(restart.archive.versions(day),Collector(self.root).archive.versions(day))
+            first = True
+            def flaky(path,data):
+                nonlocal first
+                if first and path.name=='market.rounds.json':
+                    first = False
+                    raise OSError
+                publish(path,data)
+            waits = [False,False,KeyboardInterrupt]
+            with patch('collector.publish',side_effect=flaky), patch.object(
+                    self.c.wake['market'],'wait',side_effect=waits), self.assertRaises(KeyboardInterrupt):
+                self.c.schedule('market')
+            self.assertFalse(first)
+            status = self.c.reply(dict(op='status'))
+            self.assertTrue(status['diagnostics']['market.rounds.json']['recovered'])
+            self.assertTrue(all(a['accepted'] for a in status['rounds']['market']))
+            (self.root/'market.json').write_bytes(b'{')
+            (self.root/'publicity.json').write_bytes(b'{}')
+            (self.root/'catalog.json').write_bytes(b'[]')
+            (self.root/'market.rounds.json').write_bytes(b'{')
+            recovered = Collector(self.root)
+            self.assertEqual(recovered.boards['market']['rows'][NAME],rows[NAME])
+            self.assertIn('publicity.json',recovered.reply(dict(op='status'))['diagnostics'])
+            self.assertTrue(recovered.products)
+
     def test_safe_publish_and_confirmed_change(self):
         for op in ('market','publicity'):
             previous = self.c.boards[op]
@@ -122,6 +178,11 @@ class Published(TestCase):
                 self.assertEqual(self.c.boards[op],previous)
                 with patch('collector.now',return_value=NOW+3600):
                     self.c.collect(op)
+                    self.assertEqual(self.c.boards[op],previous)
+                with patch('collector.now',return_value=NOW+7200), patch.object(
+                        self.c.feed,'confirm_collapse',return_value=True):
+                    self.c.collect(op)
+                    self.assertTrue(self.c.rounds[op][-1]['confirmed'])
                     self.assertEqual(self.c.boards[op]['rows'],{'一卷明':item})
 
     def test_daily_and_other_client_use_newer_single(self):

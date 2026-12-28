@@ -33,6 +33,18 @@ class LedgerCase(unittest.TestCase):
 
 
 class Entries(LedgerCase):
+    def test_backdated_balance_and_same_day_order(self):
+        self.buy(self.a,10)
+        self.buy(self.b,16)
+        later, = self.sell(self.a,3)
+        earlier, = db.sell_fifo("石头","梦江南",1,2,"2026-01-15",account_id=self.a)
+        self.assertEqual([s['remain_after'] for s in db.list_sales()],[5,8])
+        self.assertEqual(db.get_sale(later)['remain_after'],7)
+        db.delete_sale(earlier)
+        self.assertEqual(db.list_sales()[0]['remain_after'],7)
+        self.sell(self.a,1)
+        self.assertEqual([s['remain_after'] for s in db.list_sales()],[6,7])
+
     def test_scope_fifo_and_restore(self):
         self.buy(self.b, 20)
         later = self.buy(self.a, 5)

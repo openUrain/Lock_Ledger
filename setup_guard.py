@@ -53,7 +53,7 @@ def main():
         if ledger_schema.ledger_exists(path):
             print(ledger_schema.before_install(path).name)
         else:
-            ledger_schema.backup_settings(path.parent, "before-install-1.3.8-"+ledger_schema.uuid.uuid4().hex)
+            ledger_schema.backup_settings(path.parent, "before-install-1.3.9-"+ledger_schema.uuid.uuid4().hex)
             print("NO_LEDGER")
     except ledger_schema.IncompatibleLedger:
         return 22

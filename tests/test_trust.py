@@ -39,6 +39,30 @@ class Evidence(TestCase):
         self.assertIsNone(merge(removed,snap(now+50))['low'])
         self.assertEqual(merge(removed,snap(now+50))['count'],0)
 
+    def test_cross_day_same_price_conflict_and_relisting(self):
+        t = int(time.time())
+        with TemporaryDirectory() as tmp, patch('collector.now',return_value=t):
+            state = Path(tmp)
+            c = collector.Collector(state)
+            same = '念头通达礼盒'
+            k = c.exact[same]['key']
+            prior = {k:direct(t-86400,12500,5),KEY:direct(t-86400,None,0)}
+            for key,q in prior.items():
+                collector.publish(state/(key+'.json'),collector.encode(q))
+            b = dict(started=t,finished=t,rows={NAME:dict(low=77500,count=420),same:dict(low=12500,count=5)})
+            collector.publish(state/'market.json',collector.encode(b))
+            c = collector.Collector(state)
+            day = c.market_day()
+            def today():
+                return c.archive.read([day],day)[str(day)]
+            self.assertEqual(today()['sources'],{same:'aijx3'})
+            self.assertEqual(today()['rows'][same],[12500,5,t])
+            self.assertEqual(check_state(merge(prior[k],snapshot_quote(c.products[k],b)),t),'参考快照')
+            self.assertEqual(c.effective_board(b)['rows'][NAME]['low'],77500)
+            self.assertIsNone(merge(prior[KEY],snap(t))['low'])
+            c.record_single(KEY,direct(t,77500,420))
+            self.assertEqual(today()['sources'][NAME],'wbl')
+
     def test_official_first_page_validation(self):
         rows=[dict(state=5,info=NAME,single_unit_size=1,remain_unit_count=1,
                    single_unit_price=p,consignment_id=i) for i,p in enumerate((2000,1900))]
@@ -73,6 +97,28 @@ class Trust(LedgerCase):
 
     def rule(self,cmp='lt'):
         self.m.change(dict(action='add',key=KEY,field='low',compare=cmp,threshold=780))
+
+    def test_summary_then_same_board_alerts_once_even_after_restart(self):
+        m,t = self.m,self.t
+        m.store({KEY:direct(t)})
+        self.rule()
+        payload = dict(singles={KEY:direct(t+5,77500)},references={KEY:dict(referenceTime=t,samples=0)})
+        def serve(op,**kw):
+            if op=='summary':
+                return payload
+            raise OSError
+        m.relay = Mock()
+        m.relay.call.side_effect = serve
+        m.remote_basic(lambda _:None,False)
+        self.assertEqual(m.status()['unread'],1)
+        again = market.Market(db.BASE_DIR)
+        self.addCleanup(again.conn.close)
+        for store in (m,again):
+            store.apply_snapshot({NAME:dict(low=77500,count=398)},t,singles=payload['singles'])
+            self.assertEqual(store.status()['unread'],1)
+        again.store({KEY:direct(t+12)})
+        again.store({KEY:direct(t+13,77500)})
+        self.assertEqual(again.status()['unread'],2)
 
     def test_verified_crossing_only(self):
         m,t=self.m,self.t
@@ -137,6 +183,29 @@ class Trust(LedgerCase):
         m.store({KEY:direct(t+30,81000)})
         self.assertEqual(m.status()['unread'],1)
 
+    def test_ordinary_checks_receive_slots_during_continuous_deferral(self):
+        m = self.m
+        keys = list(m.products)[:40]
+        m.relay = Mock()
+        seen = set()
+        def defer(op,keys,timeout):
+            self.assertLessEqual(len(keys),8)
+            seen.update(keys)
+            return {key:dict(state='deferred') for key in keys}
+        m.relay.call.side_effect = defer
+        with patch('market.stamp',return_value=self.t) as clock:
+            for key in keys[:32]:
+                m.change(dict(action='favorite',key=key,enabled=True))
+                m.change(dict(action='add',key=key,field='low',compare='lt',threshold=780))
+            for key in keys[32:]:
+                m.queue_check(key,{})
+            for n in range(40):
+                clock.return_value = self.t+15*n
+                result = m.verify_batch()
+        self.assertEqual(seen,set(keys))
+        self.assertEqual(result['counts'].get('accepted',0),0)
+        self.assertEqual(result['counts'].get('completed',0),0)
+
     def test_queue_limits_rotation_and_shared_key(self):
         from relay import request_body
         m=self.m
@@ -162,6 +231,26 @@ class Trust(LedgerCase):
         m.relay.call.side_effect=process
         for n in range(64):m.verify_batch()
         self.assertEqual(len(seen),500)
+
+    def test_old_low_and_incomplete_average_are_not_current(self):
+        self.buy(self.a,10,750,name=NAME)
+        m = self.m
+        now = daily_market.beijing_day(int(time.time()))*86400+3600
+        day = daily_market.beijing_day(now)
+        with patch('market.stamp',return_value=now),m.conn:
+            daily_market.save(m.conn,[daily_market.encode_day(day-1,{NAME:[77500,2,now-86400]})],day)
+            m.store({KEY:dict(direct(now-7200),average=72000,samples=300,referenceTime=now,
+                              referenceFailed=True,referenceLimited=True)})
+            h = m.view('holdings')
+            row = h['rows'][0]
+            self.assertTrue(row['referenceFailed'])
+            self.assertIsNone(row['dailyChange'])
+            self.assertIsNone(row['netLow'])
+            self.assertEqual(h['totals']['average'],dict(covered=0,cost=0,value=None))
+            m.store({KEY:dict(direct(now),referenceTime=now+1,average=72000,samples=2)})
+            h = m.view('holdings')
+            self.assertEqual(h['rows'][0]['dailyChange'],2400)
+            self.assertEqual(h['totals']['average']['value'],720000)
 
     def test_w_sample_evidence_eligibility(self):
         m,t=self.m,self.t

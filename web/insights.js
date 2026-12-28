@@ -22,12 +22,14 @@ const report = e => toast(e.message, true);
 const action = (name, fn) => $(name).addEventListener('click', () => fn().catch(report));
 const info = (label, val) => '<div><dt>' + label + '</dt><dd>' + val + '</dd></div>';
 const issue = job => job.error || JSON.parse(job.info || '{}').noticeError || '';
-const referenceLabel = r => (r.samples === 0 && r.referenceTime ? '无样本' : money(r.average)) +
-  (r.staleReference ? '（过期 ' + timeLabel(r.referenceTime).split(' ')[0] + '）' : '');
+const refReason = r => r.referenceFailed ? '采集失败' : r.staleReference ? '过期' :
+  r.referenceLimited ? '受限' : r.samples === 0 && r.referenceTime ? '无样本' : '';
+const referenceLabel = r => [r.samples === 0 ? '' : money(r.average), refReason(r)].filter(Boolean).join(' · ');
 const evidence = r => '最近拉取 ' + timeLabel(r.snapshot?.start) + ' 至 ' + timeLabel(r.snapshot?.end) +
   '　上游快照时间 ' + (r.snapshot?.upstream ? timeLabel(r.snapshot.upstream) : '未知') +
   '　万宝楼最近核验 ' + timeLabel(r.verifiedTime);
-const stateTag = r => '<small class="kind" title="' + esc(evidence(r)) + '">' + esc(r.checkState || '待核验') + '</small>';
+const stateTag = r => '<small class="kind">' + esc(r.checkState === '参考快照' ? '爱剑三快照' :
+  r.checkState === '尚无在售数据' || !r.checkState ? '缺价' : r.checkState) + '</small>';
 const referenceNote = r => (r.samples == null ? '暂无有效记录' : r.samples + ' 条样本 · ' +
   (r.referenceDays == null ? '有效天数未知' : r.referenceDays + ' 个有效日')) +
   (r.referenceFailed ? ' · 采集失败，保留上次记录' : '') + (r.referenceLimited ? ' · 样本覆盖受限，暂停均价预警' : '') + ' · 最近更新 ' + timeLabel(r.referenceTime);
@@ -96,13 +98,45 @@ function drawTable(id, rows, render, empty, key = '') {
   }, {key:JSON.stringify([key,rank,mode])});
 }
 
+const filters = { market:'全部', holdings:'全部' };
+function filterQuotes(page, rows) {
+  const held = page === 'holdings';
+  const category = r => r.checkState?.endsWith('过期') ? '过期' : r.checkState === '待核验' ?
+    '待核验' : r[held ? 'netLow' : 'currentLow'] == null ? '缺价' :
+    r.checkState === '已核验' ? '已核验' : '爱剑三快照';
+  const selected = filters[page];
+  const bar = $(page + '-filter');
+  const labels = ['全部','已核验','待核验','爱剑三快照','过期','缺价'];
+  if (!bar.children.length) {
+    for (const label of labels) {
+      const control = document.createElement('button');
+      control.type = 'button';
+      control.onclick = () => {
+        filters[page] = label;
+        if (held) drawHoldings();
+        else drawList(page);
+      };
+      bar.append(control);
+    }
+  }
+  labels.forEach((label,i) => {
+    const matched = label === '全部' ? rows : rows.filter(r => category(r) === label);
+    const count = held ? matched.reduce((n,r) => n+r.qty,0)+' 件' : matched.length+' 种';
+    bar.children[i].textContent = label+' '+count;
+    bar.children[i].setAttribute('aria-pressed',label === selected);
+  });
+  return selected === '全部' ? rows : rows.filter(r => category(r) === selected);
+}
+
 function drawList(page) {
   const query = normalize($(page + '-query').value);
   const rows = lists[page] || [];
-  const filtered = query ? rows.filter(row => [row.name, ...row.aliases].some(s => normalize(s).includes(query))) : rows;
-  const quoted = filtered.filter(row => row.low != null).length;
+  const found = query ? rows.filter(row => [row.name, ...row.aliases].some(s => normalize(s).includes(query))) : rows;
   const watch = page === 'watch';
-  $(page + '-note').textContent = filtered.length.toLocaleString() + ' 种外观　' + quoted.toLocaleString() + ' 种在售';
+  const filtered = watch ? found : filterQuotes(page,found);
+  const quoted = filtered.filter(row => row.currentLow != null);
+  $(page + '-note').textContent = filtered.length.toLocaleString() + ' 种外观　' + quoted.length.toLocaleString() + ' 种在售 · ' +
+    quoted.reduce((n,r) => n+(r.count || 0),0).toLocaleString() + ' 件';
   drawTable(page, filtered, row => {
     const tag = esc(kinds[row.kind] || row.kind);
     const conditions = row.rules.filter(r => r.enabled);
@@ -111,19 +145,19 @@ function drawList(page) {
       numeric([referenceLabel(row), movement(row,'dailyChange'), movement(row,'weeklyChange')]) + '<td class="num">' +
         button(summary,'data-detail="' + esc(row.key) + '"') + '</td>' :
       '<td class="num" title="' + esc(noticeLabel(row)) + '">' + (row.noticeCount ?? '—') + '</td>' +
-      '<td class="num">' + (row.count ?? '—') + '</td><td class="num fineprint" title="' +
-        esc(evidence(row)) + '">' + timeLabel(row.verifiedTime || row.snapshot?.end || row.quoted) + '</td>';
+      '<td class="num">' + (row.checkState?.endsWith('过期') ? '—' : row.count ?? '—') + '</td><td class="num fineprint" title="' +
+        esc(evidence(row)) + '">' + timeLabel(row.quoted) + '</td>';
     return '<tr data-open="' + esc(row.key) + '"><td>' + product(row) +
-      '<small class="kind">' + tag + '</small>' + stateTag(row) + '</td><td class="num">' + money(row.low) +
+      '<small class="kind">' + tag + '</small>' + stateTag(row) + '</td><td class="num">' + money(row.currentLow) +
       '</td>' + tail + '<td class="num">' + favorite(row) + '</td></tr>';
-  }, query ? '未找到匹配的外观' : '在市场行情中点击「☆ 自选」即可添加外观', query);
+  }, query || !watch ? '未找到匹配的外观' : '在市场行情中点击「☆ 自选」即可添加外观', [query,filters[page]]);
 }
 
 async function loadList(page) {
   const id = ++sequence;
   const { rows, status } = await get(page);
   if (id !== sequence || page !== active()) return;
-  if (page === 'market') rows.sort((a,b) => Number(b.low != null) - Number(a.low != null) ||
+  if (page === 'market') rows.sort((a,b) => Number(b.currentLow != null) - Number(a.currentLow != null) ||
     Number(b.watched) - Number(a.watched) || (b.count || 0) - (a.count || 0));
   lists[page] = rows;
   drawList(page);
@@ -147,14 +181,14 @@ function drawHoldings() {
     ' 件</strong><small>' + holdings.length + ' 种外观</small></div><div><span>持仓成本</span><strong>' +
     money(totals.cost) + '</strong><small>全部区服和账号</small></div><div><span>总盈亏 · ' + sourceLabel() +
     '</span><strong>' + gain(priced.value, priced.cost) + '</strong><small>覆盖 ' + priced.covered +
-    ' / ' + totals.qty + ' 件' + (source === 'low' ? '，已核验 ' + totals.verifiedQty + ' 件' : '') + '</small></div>';
-  drawTable('holdings', holdings, g => '<tr data-batch="' + holdings.indexOf(g) + '"><td>' +
+    ' / ' + totals.qty + ' 件' + (source === 'low' ? '，已核验 ' + totals.verifiedQty + ' 件' : '，未计入 ' + (totals.qty-priced.covered) + ' 件') + '</small></div>';
+  drawTable('holdings', filterQuotes('holdings',holdings), g => '<tr data-batch="' + holdings.indexOf(g) + '"><td>' +
     button('<span class="art-label">' + thumbnail(g) + esc(g.name) + '</span>', 'data-batch="' +
       holdings.indexOf(g) + '"', 'product') + '<small class="kind">' + g.batches.length + ' 批 ›</small>' +
       stateTag(g) + '</td>' +
     numeric([g.qty, money(g.unitCost), money(g.netLow), '<span title="' + esc(referenceNote(g)) + '">' +
-      money(g.reference) + '</span>', movement(g,'dailyChange'),
-      movement(g,'weeklyChange'), gain(g[source],g.cost)]) + '</tr>', '暂无持仓，在库存管理中记录买入后即可查看');
+      referenceLabel({...g,average:g.reference}) + '</span>', movement(g,'dailyChange'),
+      movement(g,'weeklyChange'), gain(g[source],g.cost)]) + '</tr>', holdings.length ? '没有符合该状态的持仓' : '暂无持仓，在库存管理中记录买入后即可查看',filters.holdings);
 }
 
 const numeric = values => values.map(v => '<td class="num">' + v + '</td>').join('');
@@ -221,18 +255,21 @@ async function renderDetail() {
   if (id !== detailSequence || key !== detailKey) return;
   detailKey = r.key;
   const job = status.jobs['detail:' + r.key] || {};
+  const scroll = $('market-dialog').querySelector('.modal-body');
+  const top = scroll.scrollTop;
   const position = $('market-body').querySelector('.history-plot')?.readPosition?.();
   $('detail-heading').textContent = r.name;
   const prices = (r.prices || []).map(p => '<li>' + money(p) + '</li>').join('');
   $('market-body').innerHTML = '<div class="toolbar">' + thumbnail(r) + favorite(r) +
     '<span class="fineprint">' + esc(job.progress || issue(job)) + '</span>' +
     button('刷新当前外观','id="detail-refresh"' + (job.progress ? ' disabled' : ''),'btn') +
-    '</div><dl class="quote-grid">' + info('在售最低',money(r.low)) +
-    info('公示数量',r.noticeCount ?? '—') + info('在售数量',r.count ?? '—') +
+    '</div><dl class="quote-grid">' + info('在售最低',money(r.currentLow)) +
+    info('公示数量',r.noticeCount ?? '—') + info('在售数量',r.checkState?.endsWith('过期') ? '—' : r.count ?? '—') +
     info('参考均价',referenceLabel(r)) + info('参考最高价',money(r.high)) + info('参考最低价',money(r.bottom)) +
     '</dl><div class="fineprint">公示　' + esc(noticeLabel(r)) + '　　在售　' +
     esc(r.provider || '挂牌') + '　' + timeLabel(r.quoted) +
-    '<br>' + esc(r.checkState) + '　' + esc(evidence(r)) +
+    (r.checkState?.endsWith('过期') ? ' · 上次记录 ' + money(r.low) + ' / ' + (r.count ?? '—') + ' 件' : '') +
+    '<br>' + esc(r.checkState || '缺价') + '　' + esc(evidence(r)) +
     (r.snapshot && (r.snapshot.low !== r.low || r.snapshot.count !== r.count) ?
       '<br>爱剑三参考快照　' + (r.snapshot.missing ? '无此商品，尚不能确认下架' :
       money(r.snapshot.low) + ' / ' + r.snapshot.count + ' 件') : '') +
@@ -245,6 +282,7 @@ async function renderDetail() {
       '<p class="fineprint">' + (r.prices && r.count === 0 ? '暂无在售挂牌' : job.progress ? '正在采集完整明细' : '本轮尚无完整明细') + '</p>');
   drawTrend($('market-body').querySelector('.price-history'),r,position);
   renderRules(r);
+  scroll.scrollTop = top;
 }
 
 async function openDetail(key) {
@@ -302,8 +340,8 @@ async function check() {
       if (latest) toast(latest.name + ' · ' + condition(latest) + '，触发价 ' + money(latest.price));
       lastEvent = status.latest;
     }
-    if (old && old.version !== status.version) await refreshArt();
-    if (old && (old.revision !== status.revision || old.marketDay !== status.marketDay || old.referenceDay !== status.referenceDay)) {
+    if (old && (old.version !== status.version || old.artRevision !== status.artRevision)) await refreshArt();
+    if (old && (old.revision !== status.revision || old.expiryRevision !== status.expiryRevision || old.marketDay !== status.marketDay || old.referenceDay !== status.referenceDay)) {
       const page = active();
       if (['watch','market','holdings','events'].includes(page)) await pages[page]();
       if (currentBatch && $('market-dialog').open) {

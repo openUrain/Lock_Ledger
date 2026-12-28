@@ -42,11 +42,20 @@ activate(){
  systemctl restart lock-ledger
 }
 activate "$dest"
-for i in 1 2 3 4 5 6 7 8 9 10; do
+start=$(date +%s)
+ready=0
+while [ "$(date +%s)" -lt "$((start + 75))" ]; do
  sleep 1
- if curl -fs --max-time 2 http://127.0.0.1:18764/healthz >/dev/null; then break; fi
+ if systemctl is-active --quiet lock-ledger &&
+    curl -fs --max-time 2 http://127.0.0.1:18764/healthz >/dev/null &&
+    curl -fs --max-time 4 -H 'Content-Type: application/json' -d '{"op":"summary"}' http://127.0.0.1:18764/api/v1/query |
+    /usr/bin/python3 -B -c 'import json,sys; d=json.load(sys.stdin)["data"]; assert d["coverage"]["total"]>1000 and d["dailyVersions"]'; then
+    ready=1
+    echo "readySeconds=$(($(date +%s)-start))"
+    break
+ fi
 done
-if ! systemctl is-active --quiet lock-ledger || ! curl -fs --max-time 2 http://127.0.0.1:18764/healthz; then
+if [ "$ready" != 1 ]; then
  if [ -n "$previous" ]; then activate "$previous"; fi
  exit 13
 fi
@@ -84,7 +93,7 @@ def deploy(wheel_path=None, board_path=None):
     import shlex
     cmd='sudo -n /bin/sh -c '+shlex.quote(INSTALL)+' sh '+release
     subprocess.run(['ssh','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','ovh',cmd],
-                   input=payload.getvalue(),check=True,timeout=120)
+                   input=payload.getvalue(),check=True,timeout=180)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()

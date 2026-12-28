@@ -30,6 +30,21 @@ def verified(q):
     return 0
 
 
+def snapshot_time(board):
+    t = board.get('upstreamTime')
+    return t if type(t) is int and 0<t<=board.get('finished',board['started'])+60 else board['started']
+
+
+def consistent(q, value):
+    return (q.get('low'),q.get('count')) == (value.get('low'),value.get('count'))
+
+
+def archive_snapshot(direct, value, instant):
+    t = verified(direct)
+    return not t or (instant>t and consistent(direct,value) and
+                     (beijing_day(instant)!=beijing_day(t) or instant-t>=VALID_FOR))
+
+
 def conflict(q):
     s = q.get('snapshot',{})
     return bool(s and (s.get('upstream') or s['start'])>verified(q) and
@@ -42,7 +57,7 @@ def check_state(q, now):
         if now-t>=VALID_FOR or t>now+60:
             return '核验过期'
         return '待核验' if conflict(q) else '已核验'
-    if q.get('quoted',0) and now-q['quoted']>=VALID_FOR*2:
+    if q.get('quoted',0) and not -60<=now-q['quoted']<VALID_FOR*2:
         return '快照过期'
     if conflict(q):
         return '待核验'
@@ -88,6 +103,8 @@ def merge(old, incoming):
                 continue
             if verified(incoming) and not verified(old):
                 last = 0
+        if field=='referenceTime' and not t and incoming.get('referenceFailed'):
+            q['referenceFailed'] = True
         if t < last or (t and t == last and rank(incoming,field) < rank(old,field)):
             continue
         if field=='quoted' and t and verified(incoming):
@@ -97,10 +114,19 @@ def merge(old, incoming):
             q.pop('checkedFrom',None)
         if field=='noticeTime' and t>last:
             q.pop('noticeSource',None)
+        if field=='referenceTime' and t==last and t and incoming.get('referenceFailed') is False:
+            q.pop('referenceFailed',None)
         if field=='referenceTime' and t>last:
             for name in names:
                 q.pop(name,None)
         q.update((k,incoming[k]) for k in names if k in incoming)
+    # 过期直查与新快照一致时，按快照真实时间和来源展示，不延长直查时效。
+    s = q.get('snapshot')
+    if s and verified(q) and not s.get('missing') and consistent(q,s):
+        at = s.get('upstream') or s['start']
+        if at-verified(q)>=VALID_FOR:
+            q.update(quoted=at,provider='爱剑三 · 万宝楼在售快照')
+            q.pop('checkedFrom',None)
     if (q.get('listingTime',0) < q.get('quoted',0) or
             'prices' in q and (len(q['prices'])!=q.get('count') or
             min(q['prices'],default=None)!=q.get('low'))):

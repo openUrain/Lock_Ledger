@@ -73,29 +73,45 @@ class Archive:
             save(conn, [], today)
 
     def record(self, board, today, *, single=False):
-        ts = board['started']
-        day = beijing_day(ts)
-        if not today-WINDOW < day <= today:
+        self.record_many([(board,single)],today)
+
+    def record_many(self, observations, today):
+        """按日合并重放，冲突快照不能改写直查，同秒优先官方。"""
+        groups = {}
+        for board,single in observations:
+            ts = board['started']
+            day = beijing_day(ts)
+            if today-WINDOW < day <= today:
+                groups.setdefault(day,[]).append((ts,single,board['rows']))
+        if not groups:
             return
         with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
-            old = conn.execute('SELECT payload FROM market_days WHERE day=?',(day,)).fetchone()
-            rows = json.loads(old[0]) if old else {}
-            previous = conn.execute('SELECT payload FROM market_day_sources WHERE day=?',(day,)).fetchone()
-            sources = json.loads(previous[0]) if previous else {}
-            changed = False
-            for name,q in board['rows'].items():
-                if not single and sources.get(name)=='wbl':
-                    continue
-                if name not in rows or ts > rows[name][2] or (single and ts == rows[name][2]):
-                    value = [q['low'],q['count'],ts]
-                    source = 'wbl' if single else 'aijx3'
-                    if rows.get(name)!=value or sources.get(name)!=source:
-                        rows[name] = value
-                        sources[name] = source
-                        changed = True
-            if changed:
-                save(conn,[encode_day(day,rows)],today,[encode_sources(day,sources,rows)])
+            records,metadata = [],[]
+            for day,updates in groups.items():
+                old = conn.execute('SELECT m.payload,s.payload FROM market_days m LEFT JOIN '
+                    'market_day_sources s USING(day) WHERE m.day=?',(day,)).fetchone()
+                rows = json.loads(old[0]) if old else {}
+                sources = json.loads(old[1]) if old and old[1] else {}
+                changed = False
+                for ts,single,items in sorted(updates,key=lambda v:v[:2]):
+                    for name,q in items.items():
+                        prev = rows.get(name)
+                        value = [q['low'],q['count'],ts]
+                        source = 'wbl' if single else 'aijx3'
+                        if prev:
+                            if ts<prev[2] or (ts==prev[2] and not single and sources.get(name)):
+                                continue
+                            if not single and sources.get(name)=='wbl' and prev[:2]!=value[:2]:
+                                continue
+                        if prev!=value or sources.get(name)!=source:
+                            rows[name],sources[name] = value,source
+                            changed = True
+                if changed:
+                    records.append(encode_day(day,rows))
+                    metadata.append(encode_sources(day,sources,rows))
+            if records:
+                save(conn,records,today,metadata)
 
     def source_versions(self,today):
         with closing(sqlite3.connect(self.path)) as conn:

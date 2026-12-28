@@ -222,10 +222,22 @@ SALE_ENTRIES = """
 
 
 def list_sales():
+    # 只重算显示余额。同日先计入买入，再按流水 ID 扣减，原始分摊仍由 entries 计算。
     return fetch(SALE_ENTRIES + """
-        SELECT *, fee_cents/100.0 AS fee, (gross_cents-fee_cents)/100.0 AS net,
+        , movements AS (
+            SELECT account_id,item,server,buy_date AS day,0 AS sale_id,qty FROM buys WHERE qty>0
+            UNION ALL
+            SELECT b.account_id,e.item,e.server,e.trade_day,e.id,-e.qty
+            FROM entries e JOIN buys b ON b.id=e.buy_id
+        ), balances AS (
+            SELECT sale_id,SUM(qty) OVER (PARTITION BY account_id,item,server
+                ORDER BY day,sale_id ROWS UNBOUNDED PRECEDING) AS balance FROM movements
+        )
+        SELECT id,buy_id,price,qty,sale_date,tax_rate,sale_time,balance AS remain_after,remark,
+               cumulative_qty,trade_day,item,server,buy_price,account,gross_cents,fee_cents,cost_cents,
+               fee_cents/100.0 AS fee, (gross_cents-fee_cents)/100.0 AS net,
                (gross_cents-fee_cents-cost_cents)/100.0 AS profit
-        FROM entries ORDER BY trade_day DESC,id DESC
+        FROM entries JOIN balances ON sale_id=id ORDER BY trade_day DESC,id DESC
     """)
 
 

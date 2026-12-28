@@ -91,26 +91,43 @@ class Gateway:
         self.active = set()
         self.counts = Counter()
         self.since = {}
+        self.longest_wait = 0
+        self.workers = []
         self.c.queue_stats = self.stats
         if workers:
             self.c.sample_quotes = self.sample_quotes
         for _ in range(workers):
-            threading.Thread(target=self.work, daemon=True).start()
+            thread = threading.Thread(target=self.work, daemon=True)
+            self.workers.append(thread)
+            thread.start()
 
     def sample_quotes(self, started):
-        # 一小时只额外轮换两个在售摘要，优先让出容量给用户正在查看的商品。
+        # 只使用空闲容量。保留普通轮换，并在冲突和临期两组中按等待时间轮转。
         if not self.tasks.empty():
             return
-        keys = sorted({self.c.exact[n]['key'] for n in self.c.boards['market']['rows'] if n in self.c.exact})
+        c = self.c
+        board = c.boards['market']
+        keys = sorted({c.exact[n]['key'] for n in board['rows'] if n in c.exact})
+        selected = set()
         if keys:
-            for i in range(min(2,len(keys))):
-                key = keys[(started//3600*2+i)%len(keys)]
-                if self.c.singles.get(key,{}).get('quoted',0)<started:
-                    self.enqueue('verify',key,2)
+            selected.add(keys[(started//3600)%len(keys)])
+        pending = []
+        for key,q in c.singles.copy().items():
+            if key not in c.products or not q.get('quoted') or q['quoted']>=started:
+                continue
+            current = merge(q,snapshot_quote(c.products[key],board))
+            if conflict(current) or started-q['quoted']>=3000:
+                pending.append((not conflict(current),q['quoted'],key))
+        selected.update(k for _,_,k in sorted(pending)[:3])
+        for key in selected:
+            if c.singles.get(key,{}).get('quoted',0)<started:
+                self.enqueue('verify',key,2)
 
     def stats(self):
         with self.lock:
-            return dict(counts=dict(self.counts),waiting=self.tasks.qsize(),active=len(self.active),
+            oldest = min((t for (op,_),t in self.since.items() if op=='verify'),default=None)
+            return dict(verifyWait=int(time.time())-oldest if oldest else None,longestWait=self.longest_wait,
+                        workers=sum(w.is_alive() for w in self.workers),counts=dict(self.counts),waiting=self.tasks.qsize(),active=len(self.active),
                         oldest=min(self.since.values(),default=None),
                         failures=[k for tag,k in self.failed if tag=='history' and k in self.c.products][:20])
 
@@ -120,6 +137,8 @@ class Gateway:
             op,key = tag
             with self.lock:
                 self.active.add(tag)
+                if op=='verify':
+                    self.longest_wait = max(self.longest_wait,int(time.time())-self.since[tag])
             errors = []
             try:
                 if op == 'history':
@@ -159,7 +178,8 @@ class Gateway:
                 return 'failed' if tag in self.failed else 'cooldown'
             if not priority or self.tasks.qsize()<32:
                 try:
-                    self.tasks.put_nowait((priority,tag))
+                    # 同级先到先服务。每级最多让后到的高优先任务插队 30 秒。
+                    self.tasks.put_nowait((time.monotonic()+priority*30,tag))
                     self.inflight.add(tag)
                     self.since[tag] = int(time.time())
                     self.counts[op+'Queued'] += 1
@@ -173,7 +193,8 @@ class Gateway:
         with self.c.guard:
             references = {k:dict(q,referenceFailed=True) if k in self.c.history_failures else q
                           for k,q in self.c.references.items() if k in self.c.products}
-            return dict(references=references,singles=self.c.summaries(),
+            missing = (self.c.history_failures.keys() & self.c.products.keys()) - references.keys()
+            return dict(references=references,failedReferences=sorted(missing),singles=self.c.summaries(),
                         verifySupported=True,dailyVersions=self.c.archive.versions(self.c.market_day()),
                         dailySources=self.c.archive.source_versions(self.c.market_day()),
                         coverage=dict(total=len(self.c.products),
@@ -214,8 +235,12 @@ class Gateway:
             operation = 'history' if op=='focus' else op
             tag = operation,key
             history = c.references.get(key,{})
+            if key in c.history_failures:
+                history = dict(history,referenceFailed=True)
             if op=='history':
                 q = c.history_quote(key)
+                if key in c.history_failures:
+                    q['referenceFailed'] = True
             else:
                 q = merge(c.singles.get(key,{}),c.cached(c.state/(key+'.json')))
                 # 一小时内也可能已发布更新的全表，旧明细只能作为上次观测。
@@ -232,7 +257,7 @@ class Gateway:
                 # 只有用户手动核对旧版缺少分页证据的记录才重读当期样本。
                 inspect_old = (op=='history' and req.get('manual') and 'referencePages' not in history
                                and time.time()-history.get('referenceTime',0)>=3600)
-                if (operation=='history' and c.current_history(history) and (op=='focus' or q)
+                if (operation=='history' and not history.get('referenceFailed') and c.current_history(history) and (op=='focus' or q)
                         and not inspect_old and tag not in self.inflight and tag not in self.failed):
                     state = 'complete' if history.get('samples') else 'empty'
                     self.failed.pop(tag,None)
@@ -271,6 +296,9 @@ class Gateway:
             if env.get('QUERY_STRING'):
                 return send(400)
             if path == '/healthz' and env['REQUEST_METHOD'] == 'GET':
+                if (any(not t.is_alive() for t in self.c.threads.values()) or
+                        any(not t.is_alive() for t in self.workers)):
+                    return send(503)
                 return send(200, raw=b'{"ok":true}')
             if path != '/api/v1/query':
                 return send(404)

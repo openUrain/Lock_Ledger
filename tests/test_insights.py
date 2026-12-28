@@ -114,7 +114,7 @@ class MarketTests(LedgerCase):
                 requests.append(req['days'])
                 return {str(day):records[str(day)] for day in req['days']}
             sale = req['op']=='market'
-            return dict(status='已更新',board=dict(started=midnight,finished=midnight+100,
+            return dict(status='已更新',board=dict(started=int(time.time()),finished=int(time.time()),
                 rows={name:dict(low=12000,count=2) if sale else 1}),
                 dailyVersions={d:r['version'] for d,r in records.items()},
                 references={self.key:dict(average=55500,referenceTime=midnight)})

@@ -1,5 +1,5 @@
 """行情独立存储。网络在后台线程运行，提交缓存和触发预警共用事务。"""
-from collections import defaultdict
+from collections import defaultdict, Counter, OrderedDict
 from contextlib import closing
 from datetime import date, timedelta
 import hashlib
@@ -14,7 +14,7 @@ import db
 import daily_market
 from daily_market import beijing_day
 import insights
-from quotes import merge, snapshot_quote, reference_day, collapsed, check_state, verified, conflict, reference_info
+from quotes import VALID_FOR, merge, snapshot_quote, reference_day, collapsed, check_state, verified, conflict, reference_info
 import item_art
 from sources import PublicFeed, Unavailable, cents
 
@@ -53,6 +53,15 @@ class Market:
         self.verify_supported = None
         self.verify_queue = {}
         self.verify_after = {}
+        self.verify_since = {}
+        self.verify_counts = Counter()
+        self.day_cache = OrderedDict()
+        self.board_versions = {}
+        self.last_refs = {}
+        self.last_singles = {}
+        self.art_revision = 0
+        self.expiries = set()
+        self.expiry_revision = 0
         self.focus_cursor = None
         self.stop = threading.Event()
         self.feed = PublicFeed()
@@ -118,25 +127,53 @@ class Market:
                 row = self.conn.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()
                 jobs[job] = dict(dict(row) if row else {}, progress=self.running.get(job))
             unread = self.conn.execute('SELECT COUNT(*),MAX(id) FROM events WHERE seen=0').fetchone()
-            today = beijing_day(stamp())
-            return dict(jobs=jobs, referenceDay=reference_day(stamp()), version=self.version, count=len(self.items), iconCount=self.icon_count,
+            now = stamp()
+            today = beijing_day(now)
+            if self.expiries and min(self.expiries)<=now:
+                self.expiries = {t for t in self.expiries if t>now}
+                self.expiry_revision += 1
+            return dict(expiryRevision=self.expiry_revision,artRevision=self.art_revision,jobs=jobs, referenceDay=reference_day(stamp()), version=self.version, count=len(self.items), iconCount=self.icon_count,
                         revision=self.rev, marketDay=today, historyDays=len(daily_market.versions(self.conn,today)),
                         unread=unread[0], latest=unread[1], busy=bool(self.running))
 
     def watch_keys(self):
         return [row[0] for row in self.conn.execute('SELECT key FROM favorites ORDER BY rowid DESC')]
 
-    def quotes(self):
-        return {k:json.loads(v) for k,v in self.conn.execute('SELECT * FROM quotes')}
+    def quotes(self,keys=None):
+        if keys is None:
+            return {k:json.loads(v) for k,v in self.conn.execute('SELECT * FROM quotes')}
+        keys = list(dict.fromkeys(k for k in keys if k))
+        result = {}
+        for start in range(0,len(keys),800):
+            batch = keys[start:start+800]
+            marks = ','.join('?'*len(batch))
+            result.update((k,json.loads(v)) for k,v in self.conn.execute(
+                f'SELECT key,payload FROM quotes WHERE key IN ({marks})',batch))
+        return result
+
+    def days(self,first,last):
+        versions = self.conn.execute('SELECT m.day,m.version,s.version FROM market_days m LEFT JOIN '
+            'market_day_sources s USING(day) WHERE m.day BETWEEN ? AND ?',(first,last))
+        for day,v,sv in versions:
+            cached = self.day_cache.get(day)
+            if not cached or cached[:2]!=(v,sv):
+                raw,src = self.conn.execute('SELECT m.payload,s.payload FROM market_days m LEFT JOIN '
+                    'market_day_sources s USING(day) WHERE m.day=?',(day,)).fetchone()
+                cached = self.day_cache[day] = (v,sv,json.loads(raw),json.loads(src) if src else {})
+                if len(self.day_cache)>30:
+                    self.day_cache.popitem(last=False)
+            self.day_cache.move_to_end(day)
+            yield day,cached[2],cached[3]
 
     def add_changes(self, rows, quotes):
         today = beijing_day(stamp())
-        history = {day:json.loads(raw) for day,raw in self.conn.execute(
-            'SELECT day,payload FROM market_days WHERE day IN (?,?)',(today-1,today-7))}
+        if not rows:
+            return
+        history = {d:prices for age in (1,7) for d,prices,_ in self.days(today-age,today-age)}
         for row in rows:
             key = row['key']
             quote = quotes.get(key, {})
-            current = quote.get('low') if beijing_day(quote.get('quoted') or 0) == today else None
+            current = quote.get('currentLow') if beijing_day(quote.get('quoted') or 0) == today else None
             product = self.products.get(key)
             for field,days in (('dailyChange',1),('weeklyChange',7)):
                 values = history.get(today-days,{})
@@ -151,26 +188,21 @@ class Market:
         today = beijing_day(stamp())
         ref, name = product.get('referenceName',product['name']), product['name']
         records = {}
-        for day,label,raw in self.conn.execute("""
-            SELECT d.day, j.key, j.value FROM market_days d, json_each(d.payload) j
-            WHERE d.day BETWEEN ? AND ? AND j.key IN (?,?)
-        """,(today-29,today,ref,name)):
-            entry = json.loads(raw)
-            if (day not in records or entry[2]>records[day][2] or
-                    entry[2]==records[day][2] and label==ref):
-                records[day] = entry
+        origins = {}
+        for day,prices,meta in self.days(today-29,today):
+            for label in (name,ref):
+                entry = prices.get(label)
+                if entry and (day not in records or entry[2]>=records[day][2]):
+                    records[day] = entry
+                    origins[day] = meta.get(label,'unknown')
         ts = quote.get('quoted') or 0
-        if quote.get('low') and beijing_day(ts)==today and ts >= records.get(today,(0,0,0))[2]:
+        if quote.get('currentLow') and beijing_day(ts)==today and ts >= records.get(today,(0,0,0))[2]:
             records[today] = (quote['low'],quote.get('count'),ts)
-        sources = {day:json.loads(raw) for day,raw in self.conn.execute(
-            'SELECT day,payload FROM market_day_sources WHERE day BETWEEN ? AND ?',(today-29,today))}
+            origins[today] = 'wbl' if verified(quote) else 'aijx3' if quote.get('snapshot') else 'unknown'
         points = []
         for day in range(today-29,today+1):
             price,count,_ = records.get(day,(None,None,None))
-            meta = sources.get(day,{})
-            origin = meta.get(ref,meta.get(name,'unknown'))
-            if day==today and price and ts==records[day][2] and verified(quote):
-                origin = 'wbl'
+            origin = origins.get(day,'unknown')
             points.append(dict(day=(date(1970,1,1)+timedelta(days=day)).isoformat(),
                                price=price,samples=count,origin=origin))
         return points
@@ -229,7 +261,8 @@ class Market:
                          and current_sources.get(str(r[0]))==known_sources.get(str(r[0]))]
                 daily_market.save(conn,valid,today,[metadata[r[0]] for r in valid if r[0] in metadata])
                 saved += len(valid)
-                self.rev += 1
+                if valid:
+                    self.rev += 1
         if changed and retry:
             index = self.summary()
             if not index.get('dailyVersions'):
@@ -266,37 +299,41 @@ class Market:
                 return self.art()
             if page == 'events':
                 return [dict(r) for r in self.conn.execute('SELECT * FROM events ORDER BY id DESC')]
-            quotes = self.quotes()
-            cutoff = reference_day(stamp())
-            for q in quotes.values():
-                reference_info(q)
-                q['checkState'] = check_state(q,stamp())
-                q['verifiedTime'] = verified(q) or None
-                if q.get('referenceTime',0)<cutoff and ('average' in q or q.get('referenceTime')):
-                    q['staleReference'] = True
-                    if page=='holdings':
-                        q['average'] = None
-                if q.get('listingTime',0)<q.get('quoted',0):
-                    q.pop('prices',None)
-            if page == 'holdings':
+            if page=='holdings':
                 groups = insights.positions(self.resolve)
-                self.add_changes(groups, quotes)
-                for q in quotes.values():
-                    if q['checkState'] in ('核验过期','快照过期'):
-                        q['low'] = None
-                return insights.valuations(groups, quotes)
-            watches = self.watch_keys()
-            rules = defaultdict(list)
-            for rule in self.conn.execute('SELECT * FROM rules ORDER BY id'):
-                rules[rule['key']].append(dict(rule))
-            if page == 'market':
+                keys = [g['key'] for g in groups]
+            elif page=='market':
                 keys = self.products
-            elif page == 'watch':
-                keys = watches
-            elif page == 'detail' and key in self.items:
+            elif page=='watch':
+                keys = self.watch_keys()
+                if not keys:
+                    return dict(rows=[],status=self.status())
+            elif page=='detail' and key in self.items:
                 keys = [key]
             else:
                 raise ValueError('未找到外观')
+            quotes = self.quotes(None if page=='market' else keys)
+            now = stamp()
+            for q in quotes.values():
+                reference_info(q)
+                state = q['checkState'] = check_state(q,now)
+                q['verifiedTime'] = verified(q) or q.get('verifiedTime')
+                q['currentLow'] = None if state in ('核验过期','快照过期') else q.get('low')
+                if q.get('quoted'):
+                    until = q['quoted'] + (VALID_FOR if verified(q) else 2*VALID_FOR)
+                    if until>now:
+                        self.expiries.add(until)
+                if q.get('referenceTime') and not reference_day(now)<=q['referenceTime']<=now+60:
+                    q['staleReference'] = True
+                if q.get('listingTime',0)<q.get('quoted',0):
+                    q.pop('prices',None)
+            if page=='holdings':
+                self.add_changes(groups,quotes)
+                return insights.valuations(groups,quotes)
+            watches = keys if page=='watch' else self.watch_keys()
+            rules = defaultdict(list)
+            for rule in self.conn.execute('SELECT * FROM rules ORDER BY id'):
+                rules[rule['key']].append(dict(rule))
             rows = []
             watched = set(watches)
             for k in keys:
@@ -348,7 +385,7 @@ class Market:
             else:
                 raise ValueError('操作无效')
             if action in ('enable','add') and data.get('enabled',True):
-                quote = self.quotes().get(key, {})
+                quote = self.quotes([key]).get(key, {})
                 self.evaluate(key, quote)
                 if check_state(quote,stamp())!='已核验' and data.get('field','low')=='low':
                     self.queue_check(key,quote)
@@ -384,6 +421,7 @@ class Market:
         for rule in self.conn.execute("SELECT * FROM rules WHERE key=? AND enabled=1 AND field='low'",(key,)):
             urgent |= bool(rule['active'] or low is None or
                            (low<rule['threshold'] if rule['compare']=='lt' else low>rule['threshold']))
+        self.verify_since.setdefault(key,stamp())
         self.verify_queue[key] = max(int(urgent),self.verify_queue.get(key,0))
 
     def verify_batch(self):
@@ -394,7 +432,11 @@ class Market:
             batch = sorted(ready,key=lambda k:-self.verify_queue[k])[:8]
             if not batch or not self.relay or self.verify_supported is False:
                 return {}
+            waiting = [k for k in ready if not self.verify_queue[k] and now-self.verify_since.get(k,now)>=60]
+            if waiting and not any(k in waiting for k in batch):
+                batch[-1] = min(waiting,key=lambda k:self.verify_since[k])
             priority = {k:self.verify_queue.pop(k) for k in batch}
+            self.verify_counts['attempted'] += len(batch)
         try:
             rows = self.relay.call('verify',keys=batch,timeout=10)
         except (OSError,Unavailable) as exc:
@@ -407,37 +449,52 @@ class Market:
                 row = rows.get(key,{})
                 state = row.get('state','failed')
                 q = row.get('quote',{})
-                if (state in ('complete','empty') or row.get('failed')==['公示']) and verified(q):
+                if state in ('queued','running','complete','empty'):
+                    self.verify_counts['accepted'] += 1
+                if verified(q):
                     self.store({key:q})
+                self.verify_since.pop(key,None)
+                if (state in ('complete','empty') or row.get('failed')==['公示']) and check_state(q,now)=='已核验':
+                    self.verify_counts['completed'] += 1
+                    self.verify_queue.pop(key,None)
                     self.verify_after.pop(key,None)
                 elif state!='invalid':
-                    self.verify_queue[key] = priority[key]
+                    self.verify_queue[key] = max(priority[key],self.verify_queue.get(key,0))
+                    self.verify_since[key] = now
                     self.verify_after[key] = now + (15 if state in ('running','queued') else 60)
-        return dict(checked=len(batch))
+        return dict(checked=len(batch),counts=dict(self.verify_counts))
 
     def store(self, changes, *, alerts=True, snapshot=None):
         with self.lock, self.conn as conn:
+            if not changes and not snapshot:
+                return
             watched = set(self.watch_keys())
+            before = conn.total_changes
             if snapshot:
-                conn.execute('INSERT OR REPLACE INTO snapshots VALUES(?,?,?)',snapshot)
-            for key, fields in changes.items():
+                conn.execute('INSERT INTO snapshots VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET '
+                    'observed=excluded.observed,size=excluded.size WHERE observed!=excluded.observed OR size!=excluded.size',snapshot)
+            prior = self.quotes(self.redirects.get(k,k) for k in changes)
+            writes = {}
+            for key,fields in changes.items():
                 key = self.redirects.get(key,key)
-                row = conn.execute('SELECT payload FROM quotes WHERE key=?', (key,)).fetchone()
-                old = json.loads(row[0]) if row else {}
+                old = prior.get(key,{})
                 quote = merge(old,fields)
-                if quote == old:
-                    continue
-                conn.execute('INSERT OR REPLACE INTO quotes VALUES(?,?)', (key, dump(quote)))
-                if alerts and key in watched:
+                if quote!=old:
+                    prior[key] = writes[key] = quote
+                # 即便内容相同，仍用当前启用的规则检查这一观测。active 与通知同事务持久化。
+                if key in watched and (alerts or verified(fields)):
                     if fields.get('snapshot') and check_state(quote,stamp())!='已核验':
                         self.queue_check(key,quote)
                     observed = quote.copy()
-                    if 'quoted' not in fields or fields.get('quoted')!=quote.get('quoted'):
+                    if not verified(fields) or verified(fields)!=verified(quote):
                         observed.pop('low',None)
-                    if 'referenceTime' not in fields or fields.get('referenceTime')!=quote.get('referenceTime'):
+                    if not alerts or not fields.get('referenceTime') or fields['referenceTime']!=quote.get('referenceTime'):
                         observed.pop('average',None)
                     self.evaluate(key,observed)
-            self.rev += 1
+            if writes:
+                conn.executemany('INSERT OR REPLACE INTO quotes VALUES(?,?)',[(k,dump(q)) for k,q in writes.items()])
+            if conn.total_changes!=before:
+                self.rev += 1
 
     def sync(self, progress, manual=False):
         source = self.relay or self.feed
@@ -468,7 +525,7 @@ class Market:
             with self.lock, self.conn as conn:
                 conn.executemany('INSERT OR IGNORE INTO images VALUES(?,?)', images.items())
                 if images:
-                    self.rev += 1
+                    self.art_revision += 1
         info = dict(added=len(new), newIcons=len(images), catalogTime=getattr(source,'catalog_time',None),
                     catalogStatus=getattr(source,'catalog_status',None))
         if failures:
@@ -551,6 +608,14 @@ class Market:
             saved = self.conn.execute('SELECT observed,size FROM snapshots WHERE source=?',(source,)).fetchone()
             if saved and saved[0]>started:
                 return dict(covered=saved[1],observed=saved[0])
+            version = (started,finished,upstream,self.version,hashlib.sha256(dump(quotes).encode()).digest())
+            if not direct and saved and saved[0]==started and self.board_versions.get(source)==version:
+                if singles:
+                    watched = set(self.watch_keys())
+                    self.store({k:q for k,q in singles.items() if k in self.products and
+                                (k in watched or q!=self.last_singles.get(k))},alerts=alerts)
+                    self.last_singles = singles
+                return dict(covered=len(quotes),observed=started)
             previous = saved[1] if saved else sum(bool(q.get(field)) for q in self.quotes().values())
             if (not confirmed and collapsed(previous,len(quotes))) or (not quotes and not direct):
                 raise Unavailable('覆盖异常，保留上次快照')
@@ -578,6 +643,10 @@ class Market:
                         q = merge(q,singles[key])
                     changes[key] = q
             self.store(changes,alerts=alerts,snapshot=(source,started,len(quotes)))
+            if not direct:
+                self.board_versions[source] = version
+                if not publicity:
+                    self.last_singles = singles or {}
         return dict(covered=len(quotes),observed=started)
 
     def remote_basic(self, progress, manual):
@@ -627,9 +696,15 @@ class Market:
         if summary.get('coverage'):
             result['coverage'] = summary['coverage']
         if 'marketStatus' not in result:
-            self.store({k:q for k,q in summary.get('singles',{}).items() if k in self.products},alerts=False)
-        refs = summary.get('references',{})
-        self.store({k:q for k,q in refs.items() if k in self.products and q.get('referenceTime')})
+            self.store({k:q for k,q in summary.get('singles',{}).items() if k in self.products})
+        refs = dict(summary.get('references',{}))
+        for key in summary.get('failedReferences',[]):
+            refs.setdefault(key,dict(referenceFailed=True))
+        with self.lock:
+            monitored = set(keys)
+            self.store({k:q for k,q in refs.items() if k in self.products and (q.get('referenceTime') or q.get('referenceFailed'))
+                        and (q!=self.last_refs.get(k) or k in monitored)})
+            self.last_refs = refs
         if 'dailyVersions' in summary:
             try:
                 result['daysUpdated'] = self.sync_days(summary['dailyVersions'],progress,sources=summary.get('dailySources'))
@@ -639,7 +714,7 @@ class Market:
         elif self.summary_supported is False or summary:
             result['legacy'] = '服务暂不支持独立日报或参考价查询'
         with self.lock:
-            quotes = self.quotes()
+            quotes = self.quotes(keys)
         now = stamp()
         missing = [k for k in dict.fromkeys(keys) if quotes.get(k,{}).get('referenceTime',0)<reference_day(now)]
         if summary.get('verifySupported'):
@@ -684,6 +759,8 @@ class Market:
                 counts[state] += 1
                 if state in ('invalid','failed','queued','running','deferred'):
                     self.focus_after[key] = stamp()+dict(invalid=1800,failed=600,deferred=60).get(state,300)
+                if state=='failed' and '参考价' in row.get('failed',[]):
+                    q = dict(q,referenceFailed=True)
                 if q:
                     self.store({key:q},alerts=state in ('complete','empty'))
         for pos in range(0,min(len(eligible),160),8):
@@ -720,6 +797,8 @@ class Market:
                 q = row.get('quote',{})
                 busy = row.get('pending') or row.get('state') in ('deferred','queued','running')
                 failed = row.get('failed') or []
+                if op=='history' and failed:
+                    q = dict(q,referenceFailed=True)
                 if q:
                     self.store({key:q},alerts=not busy and not failed)
                 if busy:
@@ -806,7 +885,6 @@ class Market:
                         conn.execute('UPDATE jobs SET error=NULL,success=?,info=? WHERE id=?',(stamp(),dump(info),job))
             finally:
                 self.running.pop(job, None)
-                self.rev += 1
                 if self.stop.is_set() and not self.running:
                     self.conn.close()
 

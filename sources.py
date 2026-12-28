@@ -212,17 +212,27 @@ class PublicFeed:
         previous = None
         last = None
         seen = set()
+        evidence = []
         for page in range(1, 101):
-            data = self.read(AI + 'aijx3-wj/goods/getGoodsPriceRecord',
-                             dict(goodsName=name, current=page, size=100), post=True)
-            if page == 1:
-                total = int(data['total'])
-                pages = (total + 99) // 100
-            records = data['records']
-            if (total < 0 or int(data['current']) != page or int(data['total']) != total
-                    or int(data['pages']) not in ({pages} if total else {0,1})
-                    or len(records) != min(100,total-(page-1)*100)):
-                raise Unavailable('历史记录分页异常')
+            for attempt in range(2):
+                data = self.read(AI + 'aijx3-wj/goods/getGoodsPriceRecord',
+                                 dict(goodsName=name, current=page, size=100), post=True)
+                if page == 1:
+                    total = int(data['total'])
+                    pages = (total + 99) // 100
+                records = data['records']
+                if (total < 0 or int(data['current']) != page or int(data['total']) != total
+                        or int(data['pages']) not in ({pages} if total else {0,1})
+                        or len(records) != min(100,total-(page-1)*100)):
+                    raise Unavailable('历史记录分页异常')
+                ids = [str(r['recordId']) for r in records if r.get('recordId') not in (None,'')]
+                added = len(set(ids)-seen)
+                if not ids or (added and len(ids)-added<=max(2,len(ids)//20)):
+                    break
+            else:
+                raise Unavailable(f'历史记录重叠，页 {page} 原始 {len(records)} 编号 {len(ids)} 新增 {added}')
+            proof = dict(raw=len(records),identified=len(ids),added=added,samples=0,retries=attempt)
+            evidence.append(proof)
             for row in records:
                 uid = row.get('recordId')
                 if uid is not None and uid != '':
@@ -241,6 +251,8 @@ class PublicFeed:
                         if day < previous:
                             break
                     daily[day].append(cents(row['price']))
+                    if day>=start:
+                        proof['samples'] += 1
             # 当首日缺记录时，再取窗口之前最后一个有记录的完整自然日。
             if (last and last < start and (start in daily or previous and last < previous)) or page >= int(data['pages']):
                 break
@@ -248,8 +260,36 @@ class PublicFeed:
             raise Unavailable('历史记录过多')
         result = price_history(daily, end)
         # 实测热门品仅返回最近 300 条，未到窗口首日时不推断更早日期没有记录。
-        result.update(referencePages=page, referenceLimited=bool(total>=300 and last and last>start))
+        result.update(referenceEvidence=evidence,referencePages=page, referenceLimited=bool(total>=300 and last and last>start))
         return result
+
+    def confirm_collapse(self, publicity, audit, vanished):
+        """最多复核根和两个独立区间的第一页，再核对最多三件已消失的挂牌。"""
+        status = 3 if publicity else 5
+        def count(low,high=None):
+            params = dict(tradeStatus=status,current=1,size=100,priceMin=low)
+            if high is not None:
+                params['priceMax'] = high
+            data = self.read(AI+'aijx3-wblwg/record/queryByCondition',params,post=True)
+            n = int(data['total'])
+            if (n<0 or int(data['current'])!=1 or len(data['records'])!=min(100,n)
+                    or any(r['tradeStatus']!=status or cents(r['priceNum'])<low*100 or
+                           high is not None and cents(r['priceNum'])>high*100 for r in data['records'])):
+                raise Unavailable('缩量复核区间不符')
+            return n
+        if not audit.get('root') or len(vanished)<2:
+            return False
+        root,left,right = count(0),count(0,500),count(501)
+        audit.update(recheck=[root,left,right],checked=[])
+        if root!=audit['root'] or left+right!=root:
+            return False
+        for product in vanished[:3]:
+            for name in dict.fromkeys((product['name'],product['referenceName'])):
+                n = self.publicity_count(name) if publicity else self.listing(name,details=False)['count']
+                audit['checked'].append([name,n])
+                if n:
+                    return False
+        return True
 
     def market(self, progress, *, publicity=False, audit=None):
         """逐层核对上游总数、叶子分区和真实寄售 ID。各来源独立发布。"""

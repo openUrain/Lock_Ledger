@@ -17,7 +17,7 @@ import time
 from daily_market import Archive, beijing_day
 from public_catalog import build_index
 from sources import PublicFeed, Unavailable
-from quotes import merge, collapsed, reference_day, snapshot_value, snapshot_quote, verified, reference_info
+from quotes import VALID_FOR, archive_snapshot, snapshot_time, merge, collapsed, reference_day, snapshot_value, snapshot_quote, verified, reference_info
 
 ROOT = Path(__file__).resolve().parent
 STATE = Path(os.environ.get('STATE_DIRECTORY', '/var/lib/lock-ledger'))
@@ -95,8 +95,11 @@ class Collector:
         self.guard = threading.RLock()
         self.locks = defaultdict(threading.Lock)
         self.status = {}
-        self.rounds = {k: read(state/(k+'.rounds.json')) if (state/(k+'.rounds.json')).exists() else []
-                       for k in ('market','publicity')}
+        self.diagnostics = {}
+        self.threads = {}
+        self.health = {k:dict(failures=0) for k in ('market','publicity','history','catalog')}
+        self.pending_archive = []
+        self.rounds = {k:self.load_state(k+'.rounds.json') or [] for k in ('market','publicity')}
         self.singles = {}
         self.history_failures = {}
         self.references = {}
@@ -106,19 +109,23 @@ class Collector:
         self.boards = {}
         self.seed = {v['key']:v for v in read(ROOT/'catalog/seed.json')}
         for job in ('catalog','publicity','market'):
-            path = state / (job + '.json')
-            if path.exists():
-                self.boards[job] = read(path)
+            board = self.load_state(job+'.json')
+            if board:
+                self.boards[job] = board
+                self.health[job]['success'] = board['finished']
+            else:
+                self.status[job] = '尚无有效缓存，等待重新采集'
         # 首轮采集完成前提供带真实采集时间的公开快照。
         if 'market' not in self.boards:
             sale = read(ROOT/'catalog/preview.json')
             self.boards['market'] = dict(started=sale['time'],finished=sale['finished'],rows=sale['rows'])
         self.archive = Archive(state, self.market_day())
+        replay = []
         # 只导入有原始采集时间的在售快照。旧备份由部署工具按白名单提供。
         path = ROOT/'catalog/market-backup.json'
         if path.is_file():
             old = read(path)
-            self.archive.record(dict(started=old.get('started',old.get('time')),rows=old['rows']),self.market_day())
+            replay.append((dict(started=old.get('started',old.get('time')),rows=old['rows']),False))
 
         if 'publicity' not in self.boards:
             notice = read(ROOT/'catalog/publicity.json')
@@ -140,9 +147,88 @@ class Collector:
                 if self.valid_history(q) and not self.needs_review(target,q):
                     self.index_history(key,q)
             elif path.name == key+'.json':
-                self.record_single(target,self.cached(path))
-        if (state/'market.json').exists():
-            self.record_board(self.boards['market'])
+                self.record_single(target,self.cached(path),replay)
+        if self.health['market'].get('success'):
+            self.record_board(self.boards['market'],replay)
+        try:
+            self.archive.record_many(replay,self.market_day())
+        except Exception as exc:
+            self.pending_archive = replay
+            self.problem('archive',exc)
+            self.status['market'] = '快照已发布，日报待补'
+
+    def problem(self,name,exc):
+        self.diagnostics[name] = dict(error=type(exc).__name__,time=now())
+        print('diagnostic',name,type(exc).__name__,flush=True)
+
+    def recovered(self,name):
+        info = self.diagnostics.get(name)
+        if info and not info.get('recovered'):
+            info['recovered'] = now()
+
+    def load_state(self,name):
+        path = self.state/name
+        for candidate in (path,path.with_suffix('.bak')):
+            if not candidate.is_file():
+                continue
+            try:
+                value = read(candidate)
+                if name.endswith('.rounds.json'):
+                    if not isinstance(value,list) or not all(isinstance(a,dict) and
+                            type(a.get('accepted')) is bool and type(a.get('started')) is int for a in value):
+                        raise ValueError
+                    return value[-2:]
+                rows = value['rows']
+                if (not isinstance(rows,dict) or not rows or type(value['started']) is not int or
+                        type(value['finished']) is not int or not 0<value['started']<=value['finished']<=now()+60
+                        or not value.get('audit',{}).get('accepted',True)):
+                    raise ValueError
+                if name=='catalog.json':
+                    if not all(v['key']==k and isinstance(v['aliases'],list) and isinstance(v['name'],str)
+                               and v['name'].strip() and isinstance(v['kind'],str) and
+                               (v['icon'] is None or type(v['icon']) is int) for k,v in rows.items()):
+                        raise ValueError
+                    build_index(self.seed | rows,{})
+                elif name=='market.json':
+                    if not all(n.strip() and type(q[f]) is int and q[f]>0 for n,q in rows.items()
+                               for f in ('low','count')):
+                        raise ValueError
+                elif not all(n.strip() and type(v) is int and v>0 for n,v in rows.items()):
+                    raise ValueError
+                if candidate!=path:
+                    self.status[name[:-5]] = '缓存损坏，使用上次有效副本'
+                return value
+            except (OSError,ValueError,KeyError,TypeError,AttributeError):
+                self.problem(name,ValueError())
+                try:
+                    # 保留损坏原件供核查，独立跳过，下一次成功发布再替换。
+                    candidate.with_suffix('.bad-'+str(time.time_ns())).write_bytes(candidate.read_bytes())
+                except OSError as exc:
+                    self.problem(name,exc)
+
+    def diagnostic_write(self,path,data):
+        try:
+            publish(path,data)
+            self.recovered(path.name)
+        except OSError as exc:
+            self.problem(path.name,exc)
+
+    def outcome(self,job,error=None):
+        info = self.health[job]
+        if error:
+            info.update(error=error,errorTime=now(),failures=info['failures']+1)
+        else:
+            if info['failures']:
+                info['recovered'] = now()
+            info.update(success=now(),failures=0)
+
+    def retry_archive(self):
+        with self.guard:
+            if self.pending_archive:
+                self.archive.record_many(self.pending_archive,self.market_day())
+                self.pending_archive.clear()
+                self.recovered('archive')
+                self.status['market'] = '已更新'
 
     @staticmethod
     def cached(path):
@@ -169,7 +255,7 @@ class Collector:
         rows = board['rows'].copy()
         changed = {}
         for key,direct in self.singles.items():
-            if key not in self.products or not verified(direct):
+            if key not in self.products or not verified(direct) or now()-verified(direct)>VALID_FOR:
                 continue
             product = self.products[key]
             name = product['referenceName']
@@ -182,27 +268,29 @@ class Collector:
                         rows.pop(label,None)
         return dict(board,rows=rows,rawDifferences=changed)
 
-    def record_board(self,board):
+    def record_board(self,board,replay=None):
         # 兼容带原始时标的单品文件晚于启动到达。
         for path in self.state.glob('*.json'):
             if path.stem in self.products and path.stem not in self.singles:
-                self.record_single(path.stem,self.cached(path))
+                self.record_single(path.stem,self.cached(path),replay)
         rows = {}
+        instant = snapshot_time(board)
         for name, q in board['rows'].items():
             p = self.exact.get(name)
             key = p['key'] if p else 'listed_'+hashlib.sha256(name.encode()).hexdigest()[:24]
-            direct = self.singles.get(key,{})
-            if verified(direct):
-                # 同一报价反复出现不能延长核验时间。跨日冲突不沿用昨日直查。
-                continue
-            if p:
-                rows[p['referenceName']] = snapshot_value(p,board['rows'])
-            else:
-                rows[name] = q
+            value = snapshot_value(p,board['rows']) if p else q
+            if archive_snapshot(self.singles.get(key,{}),value,instant):
+                rows[p['referenceName'] if p else name] = value
         if rows:
-            self.archive.record(dict(started=board.get('upstreamTime') or board['started'],rows=rows),self.market_day())
+            self.archive_observation(dict(started=instant,rows=rows),False,replay)
 
-    def record_single(self,key,q):
+    def archive_observation(self,board,single,replay):
+        if replay is None:
+            self.archive.record(board,self.market_day(),single=single)
+        else:
+            replay.append((board,single))
+
+    def record_single(self,key,q,replay=None):
         with self.guard:
             key = self.redirects.get(key,key)
             if key not in self.products or not (q.get('quoted') or q.get('noticeTime')):
@@ -213,7 +301,8 @@ class Collector:
             if (type(q.get('low')) is int and q['low']>0 and type(q.get('count')) is int and
                     q['count']>0 and type(q.get('quoted')) is int and 0<q['quoted']<=now()+60):
                 name = self.products[key]['referenceName']
-                self.archive.record(dict(started=q['quoted'],rows={name:q}),self.market_day(),single=True)
+                if verified(q):
+                    self.archive_observation(dict(started=q['quoted'],rows={name:q}),True,replay)
             self.singles[key] = q
 
     def summaries(self):
@@ -249,6 +338,8 @@ class Collector:
             self.references[key] = {k:quote[k] for k in
                 ('referenceTime','average','samples','high','bottom','referenceDays','referenceLimited',
                  'referencePages') if k in quote}
+            if quote.get('referenceFailed'):
+                self.history_failures[key] = quote.get('failedAt',now())
 
     @staticmethod
     def reference_day():
@@ -271,25 +362,29 @@ class Collector:
         for i, key in enumerate(keys,1):
             if window != self.reference_day():
                 return None
-            if not self.current_history(self.references.get(key,{})) and key in self.products:
+            if (key in self.history_failures or not self.current_history(self.references.get(key,{}))) and key in self.products:
                 try:
                     if self.history(key,False)['failed']:
                         failed += 1
                 except (KeyError, OSError, ValueError):
                     failed += 1
+            self.health['history']['progress'] = now()
             self.status['history'] = f'{i}/{len(keys)} 待重试 {failed}'
         return failed
 
     def schedule_history(self):
+        self.threads['history'] = threading.current_thread()
         while True:
             try:
                 failed = self.collect_history()
                 if failed is None:
                     continue
+                self.outcome('history','待重试' if failed else None)
                 print('history', self.status.get('history'),flush=True)
                 # 半小时补齐新目录，失败项延后重试，不重复采集今天已完成的条目。
                 delay = 900 if failed else 1800
             except Exception as exc:
+                self.outcome('history',type(exc).__name__)
                 print('history retained',type(exc).__name__,flush=True)
                 delay = 300
             time.sleep(min(delay, 86400 - (now()+8*3600-600)%86400))
@@ -319,11 +414,15 @@ class Collector:
     def collect(self, group):
         def progress(text):
             self.status[group] = text
+            self.health[group]['progress'] = now()
         started = now()
         progress('正在连接')
         print('start', group, flush=True)
         audit = dict(started=started,accepted=False)
+        published = False
         try:
+            if group=='market':
+                self.retry_archive()
             if group == 'catalog':
                 self.catalog_ready.clear()
                 old = self.boards.get(group,{})
@@ -353,48 +452,71 @@ class Collector:
                 prior = self.boards[group]
                 audit['names'] = len(rows)
                 if collapsed(len(prior['rows']),len(rows)):
-                    # 下一独立轮次有相近覆盖及相同主体时，允许真实缩量。
-                    last = (self.rounds[group] or [{}])[-1]
-                    sample = sorted(rows)[:100]
-                    if not (last.get('candidate') and started>last['started'] and
-                            abs(len(rows)-last['names'])<=max(1,len(rows)//20) and
-                            len(set(last['candidate']) & rows.keys())>=len(last['candidate'])*.9):
-                        audit['candidate'] = sample
-                        raise Unavailable('覆盖锐减待下一轮确认')
+                    # 同一份残缺数据连续出现也不能替代独立复查。
+                    categories = {}
+                    for name in prior['rows']:
+                        p = self.exact.get(name)
+                        if p and snapshot_value(p,rows) is None:
+                            categories.setdefault(p['kind'],p)
+                        if len(categories)>=3:
+                            break
+                    audit['candidate'] = len(rows)
+                    if not self.feed.confirm_collapse(group=='publicity',audit,list(categories.values())):
+                        raise Unavailable('覆盖锐减，独立复核不足')
                     audit['confirmed'] = True
                 board = dict(started=started,finished=now(),upstreamTime=None,rows=rows,audit=audit)
             with self.guard:
                 path = self.state/(group+'.json')
-                if path.exists() and started < self.boards[group]['started']:
+                if self.health[group].get('success') and started < self.boards[group]['started']:
                     raise Unavailable('较早采集已过期')
                 audit.update(accepted=True,finished=board['finished'])
-                if group=='market':
-                    self.record_board(board)
-                publish(path,encode(board))
+                data = encode(board)
+                publish(path,data)
+                published = True
                 self.boards[group] = board
+                self.recovered(path.name)
+                self.diagnostic_write(path.with_suffix('.bak'),data)
                 if group == 'catalog':
                     self.catalog = rows
                 if group != 'catalog' or new:
                     self.reindex()
+                if group=='market':
+                    try:
+                        self.record_board(board)
+                    except Exception as exc:
+                        self.problem('archive',exc)
+                        self.record_board(board,self.pending_archive)
             if group=='market' and hasattr(self,'sample_quotes'):
                 self.sample_quotes(started)
-            progress('已更新' if not board.get('missingIcons') else '已更新，部分图标待重试')
+            progress('快照已发布，日报待补' if group=='market' and self.pending_archive else
+                     '已更新，部分图标待重试' if board.get('missingIcons') else '已更新')
             print('done',group,len(rows),flush=True)
         except Exception as exc:
-            audit.update(accepted=False,finished=now(),error=type(exc).__name__)
-            progress('更新失败，保留上次结果')
-            print('retained',group,type(exc).__name__,flush=True)
+            reason = str(exc)[:100] if isinstance(exc,Unavailable) else type(exc).__name__
+            audit.update(accepted=published,finished=now(),error=reason)
+            progress('快照已发布，后续处理待重试' if published else '更新失败，保留上次结果 · '+reason)
+            print('published' if published else 'retained',group,reason,flush=True)
         finally:
+            self.outcome(group,audit.get('error'))
             if group == 'catalog':
                 self.catalog_ready.set()
             else:
                 with self.guard:
                     self.rounds[group] = (self.rounds[group]+[audit])[-2:]
-                    publish(self.state/(group+'.rounds.json'),encode(self.rounds[group]))
+                    path = self.state/(group+'.rounds.json')
+                    self.diagnostic_write(path,encode(self.rounds[group]))
+                    self.diagnostic_write(path.with_suffix('.bak'),encode(self.rounds[group]))
 
     def schedule(self, group):
         # 服务滚动升级时尊重最近完整快照的启动时间。
-        last = self.boards.get(group,{}).get('started',0) if (self.state / (group+'.json')).exists() else 0
+        self.threads[group] = threading.current_thread()
+        last = self.boards[group]['started'] if self.health[group].get('success') and group+'.json' not in self.diagnostics else 0
+        if group=='market' and self.pending_archive:
+            try:
+                self.retry_archive()
+            except Exception as exc:
+                self.problem('archive',exc)
+                last = 0
         if 0 <= now()-last < 3600:
             if group == 'catalog':
                 self.catalog_ready.set()
@@ -404,11 +526,25 @@ class Collector:
             if group == 'catalog':
                 self.wake[group].clear()
             started = time.monotonic()
-            self.collect(group)
-            interval = 300 if group == 'catalog' and '失败' in self.status[group] else 3600
+            try:
+                self.collect(group)
+            except Exception as exc:
+                self.outcome(group,type(exc).__name__)
+                self.status[group] = '调度失败，稍后重试'
+                print('schedule retained',group,type(exc).__name__,flush=True)
+            failures = self.health[group]['failures']
+            interval = min(3600,300*2**min(4,failures-1)) if failures else 3600
             if group != 'catalog':
                 self.wake[group].clear()
-            self.wake[group].wait(max(60,interval - (time.monotonic()-started)))
+            remaining = max(60,interval-(time.monotonic()-started))
+            while group=='market' and self.pending_archive and remaining>60:
+                self.wake[group].wait(60)
+                remaining -= 60
+                try:
+                    self.retry_archive()
+                except Exception as exc:
+                    self.problem('archive',exc)
+            self.wake[group].wait(remaining)
 
     def get_icon(self, number):
         with self.locks['icon-'+str(number)]:
@@ -425,7 +561,7 @@ class Collector:
             path = self.state / (key+'.history.json')
             q = self.history_quote(key)
             started = now()
-            if not self.current_history(q) or (manual and started-q.get('referenceTime',0) >= 60):
+            if key in self.history_failures or not self.current_history(q) or (manual and started-q.get('referenceTime',0) >= 60):
                 try:
                     data = self.feed.reference(self.products[key]['referenceName'])
                     q = dict(**data,referenceTime=started,referenceName=self.products[key]['referenceName'])
@@ -433,8 +569,12 @@ class Collector:
                     self.index_history(key,q)
                 except Exception as exc:
                     self.history_failures[key] = now()
+                    if q and not q.get('referenceFailed') and self.history_sources.get(key,key)==key:
+                        self.diagnostic_write(path,encode(dict(q,referenceFailed=True,failedAt=now())))
+                    if isinstance(exc,Unavailable) and str(exc).startswith('历史记录重叠'):
+                        print('history incomplete',str(exc)[:100],flush=True)
                     print('history retained',type(exc).__name__,flush=True)
-                    return dict(quote=q,failed=['参考价'])
+                    return dict(quote=dict(q,referenceFailed=True),failed=['参考价'])
             elif key not in self.references:
                 # 重启时暂未挂牌，重新上架后复用当期文件并恢复摘要。
                 self.index_history(self.history_sources.get(key,key),q)
@@ -492,10 +632,24 @@ class Collector:
                 q = {f:q[f] for f in ('low','count','provider','quoted','noticeCount','noticeTime','noticeSource') if f in q}
             return dict(quote=q,failed=failed)
 
+    def thread_status(self):
+        return {k:dict(info,alive=bool(self.threads.get(k) and self.threads[k].is_alive()),
+                       stalled=now()-max(info.get('progress',0),info.get('success',0))>5400)
+                for k,info in self.health.items()}
+
+    def gaps(self):
+        today = self.market_day()
+        board = self.boards['market']
+        if not self.health['market'].get('success') or beijing_day(snapshot_time(board))!=today:
+            return None
+        actual = self.archive.read([today],today).get(str(today),{}).get('rows',{})
+        return len({self.exact[n]['referenceName'] if n in self.exact else n for n in board['rows']}-actual.keys())
+
     def reply(self, request):
         op = request['op']
         if op == 'status':
-            return dict(status=self.status.copy(),rounds=self.rounds,requests=dict(self.feed.requests),
+            return dict(status=self.status.copy(),threads=self.thread_status(),diagnostics=self.diagnostics.copy(),
+                        dailyGaps=self.gaps(),pendingArchive=len(self.pending_archive),rounds=self.rounds,requests=dict(self.feed.requests),
                         historyFailures=len(self.products.keys() & self.history_failures.keys()),
                          queue=self.queue_stats() if hasattr(self,'queue_stats') else {},boards={n:[v['finished'],len(v['rows'])]
                          for n,v in self.boards.copy().items()})
