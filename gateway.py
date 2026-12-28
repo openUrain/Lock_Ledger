@@ -314,14 +314,15 @@ class Gateway:
             if op in ('market','catalog','publicity'):
                 cache_key = (op,req.get('incremental',False))
                 with self.lock:
-                    until, raw = self.snapshot.get(cache_key,(0,None))
-                    if time.monotonic() >= until:
+                    revision = self.c.market_revision
+                    until, raw, saved = self.snapshot.get(cache_key,(0,None,None))
+                    if time.monotonic() >= until or saved!=revision:
                         data = self.query(req, op)
                         if data is None:
                             return send(503)
                         raw = json.dumps(dict(ok=True,data=data),ensure_ascii=False,
                                          separators=(',',':'),allow_nan=False).encode()
-                        self.snapshot[cache_key] = (time.monotonic()+10,raw)
+                        self.snapshot[cache_key] = (time.monotonic()+10,raw,revision)
                 return send(200, raw=raw)
             data = self.query(req, op)
             return send(503) if data is None else send(200, data)

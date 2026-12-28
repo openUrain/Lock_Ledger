@@ -27,12 +27,13 @@ class Evidence(TestCase):
         d = direct(now)
         for t,up in [(now,None),(now+60,now-1),(now+65,now+9999),(now+70,None)]:
             for a,b in [(d,snap(t,upstream=up)),(snap(t,upstream=up),d)]:
-                q = merge(a,b)
+                q = merge(a,b,now+90)
                 self.assertEqual((q['low'],q['count'],q['quoted']),(79900,398,now))
                 self.assertNotEqual(q['snapshot'].get('upstream'),now+9999)
-        same = merge(d,snapshot_quote(PRODUCT,dict(started=now+120,rows={NAME:dict(low=79900,count=398)})))
+        same = merge(d,snapshot_quote(PRODUCT,dict(started=now+120,rows={NAME:dict(low=79900,count=398)})),now+150)
         self.assertEqual(check_state(same,now+150),'已核验')
-        self.assertEqual(check_state(same,now+3700),'核验过期')
+        self.assertEqual(check_state(same,now+3700),'参考快照')
+        self.assertEqual(check_state(same,now+7320),'核验过期')
         self.assertEqual(check_state(merge(d,snap(now+10)),now+15),'待核验')
         self.assertEqual(merge(d,snap(now+30,None))['count'],398)
         removed = merge(d,direct(now+40,None,0))

@@ -17,7 +17,8 @@ import time
 from daily_market import Archive, beijing_day
 from public_catalog import build_index
 from sources import PublicFeed, Unavailable
-from quotes import VALID_FOR, archive_snapshot, snapshot_time, merge, collapsed, reference_day, snapshot_value, snapshot_quote, verified, reference_info
+from quotes import (VALID_FOR, archive_snapshot, snapshot_time, merge, collapsed, reference_day,
+                    snapshot_value, verified, reference_info, trusted_time, valid_sale)
 
 ROOT = Path(__file__).resolve().parent
 STATE = Path(os.environ.get('STATE_DIRECTORY', '/var/lib/lock-ledger'))
@@ -99,6 +100,8 @@ class Collector:
         self.threads = {}
         self.health = {k:dict(failures=0) for k in ('market','publicity','history','catalog')}
         self.pending_archive = []
+        self.market_revision = 0
+        self.next_retry = 0
         self.rounds = {k:self.load_state(k+'.rounds.json') or [] for k in ('market','publicity')}
         self.singles = {}
         self.history_failures = {}
@@ -135,7 +138,9 @@ class Collector:
         self.catalog.update(self.boards.get('catalog', {}).get('rows', {}))
         self.reindex()
         # 只重放有原始观测时间的单品。在旧缓存中，同义键下的无样本结果需要用规范名称复核。
-        for path in state.glob('*.json'):
+        paths = set(state.glob('*.json'))
+        paths.update(p.with_suffix('.json') for p in state.glob('*.bak'))
+        for path in sorted(paths):
             key = path.name.split('.')[0]
             target = self.redirects.get(key,key)
             if target not in self.products:
@@ -146,6 +151,8 @@ class Collector:
                     continue
                 if self.valid_history(q) and not self.needs_review(target,q):
                     self.index_history(key,q)
+                elif q.get('referenceFailed'):
+                    self.history_failures[target] = q['failedAt']
             elif path.name == key+'.json':
                 self.record_single(target,self.cached(path),replay)
         if self.health['market'].get('success'):
@@ -172,7 +179,10 @@ class Collector:
             if not candidate.is_file():
                 continue
             try:
-                value = read(candidate)
+                raw = candidate.read_bytes()
+                value = json.loads(raw)
+                if name.split('.')[0] not in ('market','publicity','catalog'):
+                    return self.checked_cache(value,name.endswith('.history.json'))
                 if name.endswith('.rounds.json'):
                     if not isinstance(value,list) or not all(isinstance(a,dict) and
                             type(a.get('accepted')) is bool and type(a.get('started')) is int for a in value):
@@ -190,19 +200,23 @@ class Collector:
                         raise ValueError
                     build_index(self.seed | rows,{})
                 elif name=='market.json':
-                    if not all(n.strip() and type(q[f]) is int and q[f]>0 for n,q in rows.items()
-                               for f in ('low','count')):
+                    if not all(n.strip() and valid_sale(q) and q['count'] for n,q in rows.items()):
                         raise ValueError
                 elif not all(n.strip() and type(v) is int and v>0 for n,v in rows.items()):
                     raise ValueError
                 if candidate!=path:
                     self.status[name[:-5]] = '缓存损坏，使用上次有效副本'
                 return value
-            except (OSError,ValueError,KeyError,TypeError,AttributeError):
-                self.problem(name,ValueError())
+            except OSError as exc:
+                self.problem(name,exc)
+            except (ValueError,KeyError,TypeError,AttributeError,OverflowError,RecursionError) as exc:
+                if name not in self.diagnostics or self.diagnostics[name].get('recovered'):
+                    self.problem(name,exc)
                 try:
-                    # 保留损坏原件供核查，独立跳过，下一次成功发布再替换。
-                    candidate.with_suffix('.bad-'+str(time.time_ns())).write_bytes(candidate.read_bytes())
+                    # 相同内容只留一份，避免每次启动和查询重复堆积损坏原件。
+                    bad = candidate.with_suffix('.bad-'+hashlib.sha256(raw).hexdigest()[:16])
+                    if not bad.exists():
+                        bad.write_bytes(raw)
                 except OSError as exc:
                     self.problem(name,exc)
 
@@ -227,16 +241,78 @@ class Collector:
             if self.pending_archive:
                 self.archive.record_many(self.pending_archive,self.market_day())
                 self.pending_archive.clear()
+                self.market_revision += 1
                 self.recovered('archive')
-                self.status['market'] = '已更新'
+                if '日报待补' in self.status.get('market',''):
+                    self.status['market'] = '已更新'
 
-    @staticmethod
-    def cached(path):
-        try:
-            data = read(path)
-            return data if isinstance(data,dict) else {}
-        except (OSError,ValueError):
-            return {}
+    def maintenance(self):
+        # 在售采集和轮次间休眠都可能持续很久，利用已有回环服务的定时回调补写。
+        if self.pending_archive and time.monotonic()>=self.next_retry:
+            self.next_retry = time.monotonic()+60
+            try:
+                self.retry_archive()
+            except Exception as exc:
+                self.problem('archive',exc)
+
+    def cached(self,path):
+        return self.load_state(path.name) or {}
+
+    def checked_cache(self,q,history):
+        if not isinstance(q,dict):
+            raise ValueError
+        at = now()
+        for field in ('quoted','checkedFrom','listingTime','verifiedTime','noticeTime','referenceTime','failedAt'):
+            if field in q:
+                if isinstance(q[field],str) and q[field].isascii() and q[field].isdigit():
+                    q[field] = int(q[field])
+                if not trusted_time(q[field],at):
+                    raise ValueError
+        for field in ('provider','noticeSource','referenceName'):
+            if field in q and (not isinstance(q[field],str) or not q[field].strip()):
+                raise ValueError
+        if history:
+            if 'referenceTime' not in q and q.get('referenceFailed') is True and q.get('failedAt'):
+                return dict(referenceFailed=True,failedAt=q['failedAt'])
+            if not self.valid_history(q):
+                raise ValueError
+            for field in ('high','bottom','referenceDays','referencePages'):
+                if q.get(field) is not None and (type(q[field]) is not int or q[field]<0):
+                    raise ValueError
+            if q['samples'] and not (0<(q.get('bottom') or q['average'])<=q['average']<=(q.get('high') or q['average'])):
+                raise ValueError
+            trend = q.get('trend',[])
+            if not isinstance(trend,list) or len(trend)>30:
+                raise ValueError
+            for r in trend:
+                if type(r) is int and r>0:  # 兼容早期的纯价格序列
+                    continue
+                if (not isinstance(r,dict) or type(r.get('samples')) is not int or r['samples']<0 or
+                        not isinstance(r.get('day'),str) or
+                        (r.get('price') is not None and (type(r['price']) is not int or r['price']<=0)) or
+                        (r['samples'] and not r.get('price'))):
+                    raise ValueError
+            return reference_info(q)
+        if not (q.get('quoted') or q.get('noticeTime')):
+            raise ValueError
+        if any(k in q for k in ('quoted','low','count','prices','listingTime')):
+            if (not q.get('quoted') or not valid_sale(q) or q.get('checkedFrom',0)>q['quoted']
+                    or q.get('listingTime',0)>q['quoted'] or q.get('verifiedTime',q['quoted'])!=q['quoted']):
+                raise ValueError
+            q.setdefault('provider','万宝楼')
+            if not q['provider'].startswith('万宝楼') or '快照' in q['provider']:
+                raise ValueError
+            if 'prices' in q:
+                prices = q['prices']
+                if (not isinstance(prices,list) or any(type(p) is not int or p<=0 for p in prices)
+                        or len(prices)!=q['count'] or min(prices,default=None)!=q.get('low')
+                        or q.get('listingTime',q['quoted'])!=q['quoted']):
+                    raise ValueError
+        if 'noticeTime' in q or 'noticeCount' in q:
+            if not q.get('noticeTime') or type(q.get('noticeCount')) is not int or q['noticeCount']<0:
+                raise ValueError
+        return {k:q[k] for k in ('quoted','provider','low','count','checkedFrom','prices','listingTime',
+                                 'noticeTime','noticeCount','noticeSource') if k in q}
 
     @staticmethod
     def valid_history(q):
@@ -285,10 +361,15 @@ class Collector:
             self.archive_observation(dict(started=instant,rows=rows),False,replay)
 
     def archive_observation(self,board,single,replay):
-        if replay is None:
-            self.archive.record(board,self.market_day(),single=single)
-        else:
+        if replay is not None:
             replay.append((board,single))
+            return
+        try:
+            self.archive.record(board,self.market_day(),single=single)
+        except Exception as exc:
+            self.pending_archive.append((board,single))
+            self.problem('archive',exc)
+            self.status['market'] = '行情已发布，日报待补'
 
     def record_single(self,key,q,replay=None):
         with self.guard:
@@ -297,13 +378,17 @@ class Collector:
                 return
             if 'quoted' in q and 'provider' not in q:
                 q = dict(q,provider='万宝楼')
-            q = merge(self.singles.get(key,{}),q)
+            old = self.singles.get(key,{})
+            q = merge(old,q,now())
+            if q==old:
+                return
+            self.singles[key] = q
+            self.market_revision += 1
             if (type(q.get('low')) is int and q['low']>0 and type(q.get('count')) is int and
                     q['count']>0 and type(q.get('quoted')) is int and 0<q['quoted']<=now()+60):
                 name = self.products[key]['referenceName']
                 if verified(q):
                     self.archive_observation(dict(started=q['quoted'],rows={name:q}),True,replay)
-            self.singles[key] = q
 
     def summaries(self):
         return {k:{field:v for field,v in q.items() if field not in ('prices','listingTime')}
@@ -474,6 +559,7 @@ class Collector:
                 publish(path,data)
                 published = True
                 self.boards[group] = board
+                self.market_revision += 1
                 self.recovered(path.name)
                 self.diagnostic_write(path.with_suffix('.bak'),data)
                 if group == 'catalog':
@@ -481,11 +567,7 @@ class Collector:
                 if group != 'catalog' or new:
                     self.reindex()
                 if group=='market':
-                    try:
-                        self.record_board(board)
-                    except Exception as exc:
-                        self.problem('archive',exc)
-                        self.record_board(board,self.pending_archive)
+                    self.record_board(board)
             if group=='market' and hasattr(self,'sample_quotes'):
                 self.sample_quotes(started)
             progress('快照已发布，日报待补' if group=='market' and self.pending_archive else
@@ -585,7 +667,7 @@ class Collector:
         name, alt = product['name'], product['referenceName']
         with self.locks[key]:
             path = self.state / (key+'.json')
-            q = merge(self.singles.get(key,{}),self.cached(path))
+            q = merge(self.singles.get(key,{}),self.cached(path),now())
             cutoff = now() - (10 if manual else 3600)
             failed = []
             def source(n):
@@ -611,7 +693,7 @@ class Collector:
                         sale.pop('prices',None)
                     else:
                         sale['listingTime'] = now()
-                    q = merge(q,dict(**sale,checkedFrom=start,quoted=sale.get('listingTime',now()),provider=source(n)))
+                    q = merge(q,dict(**sale,checkedFrom=start,quoted=sale.get('listingTime',now()),provider=source(n)),now())
                 except Exception:
                     failed.append('在售明细' if detail else '在售')
                     # 多页抓取期间挂牌有变化时，仍可独立更新首页总数与最低价。
@@ -619,15 +701,20 @@ class Collector:
                         try:
                             start = now()
                             sale = self.feed.listing(n,details=False)
-                            q = merge(q,dict(count=sale['count'],low=sale['low'],checkedFrom=start,quoted=now(),provider=source(n)))
+                            q = merge(q,dict(count=sale['count'],low=sale['low'],checkedFrom=start,quoted=now(),provider=source(n)),now())
                         except Exception:
                             pass
             if detail:
                 q = {k:v for k,v in q.items() if k in ('low','count','prices','provider','quoted','listingTime','checkedFrom',
                                                         'noticeCount','noticeTime','noticeSource')}
             if q:
-                publish(path,encode(q))
-                self.record_single(key,q)
+                with self.guard:
+                    q = self.checked_cache(merge(self.singles.get(key,{}),q,now()),False)
+                    data = encode(q)
+                    publish(path,data)
+                    self.recovered(path.name)
+                    self.record_single(key,q)
+                    self.diagnostic_write(path.with_suffix('.bak'),data)
             if not detail:
                 q = {f:q[f] for f in ('low','count','provider','quoted','noticeCount','noticeTime','noticeSource') if f in q}
             return dict(quote=q,failed=failed)
@@ -698,6 +785,9 @@ class Handler(socketserver.StreamRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+    def service_actions(self):
+        self.collector.maintenance()
 
 
 if __name__ == '__main__':
