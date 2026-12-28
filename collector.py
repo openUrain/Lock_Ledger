@@ -1,11 +1,11 @@
 """OVH 上的只读行情服务。仅绑定回环，所有上游请求限于已知外观和固定来源。"""
 import base64
-from collections import defaultdict
+from collections import defaultdict, Counter
 import gzip
 import http.client
 from io import BytesIO
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 import hashlib
 import json
 import os
@@ -17,7 +17,7 @@ import time
 from daily_market import Archive, beijing_day
 from public_catalog import build_index
 from sources import PublicFeed, Unavailable
-from quotes import merge, collapsed, reference_day, snapshot_value
+from quotes import merge, collapsed, reference_day, snapshot_value, snapshot_quote, verified, reference_info
 
 ROOT = Path(__file__).resolve().parent
 STATE = Path(os.environ.get('STATE_DIRECTORY', '/var/lib/lock-ledger'))
@@ -47,12 +47,19 @@ class ServerFeed(PublicFeed):
     def __init__(self):
         super().__init__(timeout=45)
         self.local = threading.local()
+        self.requests = Counter()
 
     def _download(self, url, payload, headers, cap):
         target = urlsplit(url)
         host = target.hostname
         if target.scheme != 'https' or host not in {'node.jx3box.com','icon.jx3box.com','trade-api.seasunwbl.com','www.aijx3.cn'}:
             raise Unavailable('无效来源')
+        if host=='trade-api.seasunwbl.com':
+            params = parse_qs(target.query)
+            kind = '公示' if params.get('filter[state]')==['1'] else (
+                '在售首页' if params.get('page')==['1'] else '在售续页')
+            with self.lock:
+                self.requests[kind] += 1
         if not hasattr(self.local,'clients'):
             self.local.clients = {}
         clients = self.local.clients
@@ -120,8 +127,6 @@ class Collector:
         self.catalog = {k:v for k,v in self.seed.items() if not k.startswith('goods_')}
         self.catalog.update(self.boards.get('catalog', {}).get('rows', {}))
         self.reindex()
-        if (state/'market.json').exists():
-            self.record_board(self.boards['market'])
         # 只重放有原始观测时间的单品。在旧缓存中，同义键下的无样本结果需要用规范名称复核。
         for path in state.glob('*.json'):
             key = path.name.split('.')[0]
@@ -136,6 +141,8 @@ class Collector:
                     self.index_history(key,q)
             elif path.name == key+'.json':
                 self.record_single(target,self.cached(path))
+        if (state/'market.json').exists():
+            self.record_board(self.boards['market'])
 
     @staticmethod
     def cached(path):
@@ -157,21 +164,51 @@ class Collector:
         return (not q.get('samples') and q.get('referenceName')!=p['referenceName']
                 and any(n!=n.strip() or ' ·' in n for n in p.get('marketNames',[])))
 
+    def effective_board(self, board):
+        # 对外沿用旧全表结构。只额外传送被直查覆盖的原始行，新端可无损恢复来源。
+        rows = board['rows'].copy()
+        changed = {}
+        for key,direct in self.singles.items():
+            if key not in self.products or not verified(direct):
+                continue
+            product = self.products[key]
+            name = product['referenceName']
+            for label in dict.fromkeys([name,product['name'],*product.get('marketNames',[])]):
+                if label in rows or label==name:
+                    changed[label] = rows.get(label)
+                    if direct.get('low'):
+                        rows[label] = dict(low=direct['low'],count=direct['count'])
+                    else:
+                        rows.pop(label,None)
+        return dict(board,rows=rows,rawDifferences=changed)
+
     def record_board(self,board):
+        # 兼容带原始时标的单品文件晚于启动到达。
+        for path in self.state.glob('*.json'):
+            if path.stem in self.products and path.stem not in self.singles:
+                self.record_single(path.stem,self.cached(path))
         rows = {}
         for name, q in board['rows'].items():
             p = self.exact.get(name)
+            key = p['key'] if p else 'listed_'+hashlib.sha256(name.encode()).hexdigest()[:24]
+            direct = self.singles.get(key,{})
+            if verified(direct):
+                # 同一报价反复出现不能延长核验时间。跨日冲突不沿用昨日直查。
+                continue
             if p:
                 rows[p['referenceName']] = snapshot_value(p,board['rows'])
             else:
                 rows[name] = q
-        self.archive.record(dict(started=board['started'],rows=rows),self.market_day())
+        if rows:
+            self.archive.record(dict(started=board.get('upstreamTime') or board['started'],rows=rows),self.market_day())
 
     def record_single(self,key,q):
         with self.guard:
             key = self.redirects.get(key,key)
             if key not in self.products or not (q.get('quoted') or q.get('noticeTime')):
                 return
+            if 'quoted' in q and 'provider' not in q:
+                q = dict(q,provider='万宝楼')
             q = merge(self.singles.get(key,{}),q)
             if (type(q.get('low')) is int and q['low']>0 and type(q.get('count')) is int and
                     q['count']>0 and type(q.get('quoted')) is int and 0<q['quoted']<=now()+60):
@@ -208,8 +245,10 @@ class Collector:
                 return
             self.history_failures.pop(key,None)
             self.history_sources[key] = source
+            reference_info(quote)
             self.references[key] = {k:quote[k] for k in
-                ('referenceTime','average','samples','high','bottom') if k in quote}
+                ('referenceTime','average','samples','high','bottom','referenceDays','referenceLimited',
+                 'referencePages') if k in quote}
 
     @staticmethod
     def reference_day():
@@ -323,7 +362,7 @@ class Collector:
                         audit['candidate'] = sample
                         raise Unavailable('覆盖锐减待下一轮确认')
                     audit['confirmed'] = True
-                board = dict(started=started,finished=now(),rows=rows,audit=audit)
+                board = dict(started=started,finished=now(),upstreamTime=None,rows=rows,audit=audit)
             with self.guard:
                 path = self.state/(group+'.json')
                 if path.exists() and started < self.boards[group]['started']:
@@ -337,6 +376,8 @@ class Collector:
                     self.catalog = rows
                 if group != 'catalog' or new:
                     self.reindex()
+            if group=='market' and hasattr(self,'sample_quotes'):
+                self.sample_quotes(started)
             progress('已更新' if not board.get('missingIcons') else '已更新，部分图标待重试')
             print('done',group,len(rows),flush=True)
         except Exception as exc:
@@ -397,7 +438,7 @@ class Collector:
             elif key not in self.references:
                 # 重启时暂未挂牌，重新上架后复用当期文件并恢复摘要。
                 self.index_history(self.history_sources.get(key,key),q)
-            return dict(quote=q,failed=[])
+            return dict(quote=reference_info(q),failed=[])
 
     def fetch(self, key, detail, manual):
         product = self.products[key]
@@ -422,6 +463,7 @@ class Collector:
                     or detail and 'prices' not in q):
                 try:
                     n = name
+                    start = now()
                     sale = self.feed.listing(n,details=detail)
                     if not sale['count'] and n != alt:
                         n, sale = alt,self.feed.listing(alt,details=detail)
@@ -429,18 +471,19 @@ class Collector:
                         sale.pop('prices',None)
                     else:
                         sale['listingTime'] = now()
-                    q = merge(q,dict(**sale,quoted=sale.get('listingTime',now()),provider=source(n)))
+                    q = merge(q,dict(**sale,checkedFrom=start,quoted=sale.get('listingTime',now()),provider=source(n)))
                 except Exception:
                     failed.append('在售明细' if detail else '在售')
                     # 多页抓取期间挂牌有变化时，仍可独立更新首页总数与最低价。
                     if detail:
                         try:
+                            start = now()
                             sale = self.feed.listing(n,details=False)
-                            q = merge(q,dict(count=sale['count'],low=sale['low'],quoted=now(),provider=source(n)))
+                            q = merge(q,dict(count=sale['count'],low=sale['low'],checkedFrom=start,quoted=now(),provider=source(n)))
                         except Exception:
                             pass
             if detail:
-                q = {k:v for k,v in q.items() if k in ('low','count','prices','provider','quoted','listingTime',
+                q = {k:v for k,v in q.items() if k in ('low','count','prices','provider','quoted','listingTime','checkedFrom',
                                                         'noticeCount','noticeTime','noticeSource')}
             if q:
                 publish(path,encode(q))
@@ -452,7 +495,8 @@ class Collector:
     def reply(self, request):
         op = request['op']
         if op == 'status':
-            return dict(status=self.status.copy(),rounds=self.rounds,historyFailures=len(self.products.keys() & self.history_failures.keys()),
+            return dict(status=self.status.copy(),rounds=self.rounds,requests=dict(self.feed.requests),
+                        historyFailures=len(self.products.keys() & self.history_failures.keys()),
                          queue=self.queue_stats() if hasattr(self,'queue_stats') else {},boards={n:[v['finished'],len(v['rows'])]
                          for n,v in self.boards.copy().items()})
         if op in ('publicity','market','catalog'):
@@ -464,6 +508,8 @@ class Collector:
             board = self.boards.get(op)
             if incremental and board:
                 board = dict(board, rows={k:v for k,v in board['rows'].items() if k not in self.seed})
+            if op=='market' and board:
+                board = self.effective_board(board)
             return dict(board=board,status=self.status.get(op,'准备中'))
         if op == 'icon':
             number = request.get('number')

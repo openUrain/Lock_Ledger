@@ -71,7 +71,8 @@ class Desktop(LedgerCase):
         m = self.m
         for name in ('凤舆龙驾·皇华','凤舆龙驾·皇华·衣','黄登基','凤舆龙驾皇华'):
             self.buy(self.a,name=name)
-        m.apply_snapshot({'凤舆龙驾·皇华':dict(low=9000,count=2)},NOW)
+        import time
+        m.apply_snapshot({'凤舆龙驾·皇华':dict(low=9000,count=2)},int(time.time()))
         view = m.view('holdings')
         self.assertEqual(view['totals']['low']['covered'],4)
         self.assertEqual([r['key'] for r in view['rows']],['part_7228'])
@@ -143,8 +144,9 @@ class Published(TestCase):
         for _ in range(2):
             row = self.g.query(dict(keys=[KEY]),'detail')[KEY]
             self.assertTrue(row['pending'])
-            self.assertEqual(row['quote']['low'],79900)
-            self.assertNotIn('prices',row['quote'])
+            self.assertEqual(row['quote']['low'],77500)
+            self.assertEqual(row['quote']['snapshot']['low'],79900)
+            self.assertEqual(row['quote']['listingTime'],now-1800)
         self.assertEqual(self.g.tasks.qsize(),1)
 
     def test_returning_key_reuses_current_file_after_absent_restart(self):
@@ -222,6 +224,9 @@ class Sync(LedgerCase):
             m.apply_snapshot({'一卷明':dict(low=300,count=1)},NOW)
         self.assertEqual(m.quotes()[KEY]['low'],79900)
         m.apply_snapshot(rows,NOW)
+        # N13 补充口径要求先由官方确认第三方全表的缺项。
+        self.assertEqual(m.quotes()[KEY]['count'],2)
+        m.store({KEY:dict(provider='万宝楼',quoted=NOW+1,count=0,low=None)})
         q = m.quotes()[KEY]
         self.assertEqual((q['count'],q['low'],q.get('prices',[])),(0,None,[]))
         self.assertEqual(q['listingTime'],NOW-90)

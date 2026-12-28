@@ -20,7 +20,7 @@ PUBLIC_ID = re.compile(r'(?:[a-z]{2,24}_[0-9]{1,18}|listed_[0-9a-f]{24})')
 
 def request_body(op, params):
     fields = {'summary':set(), 'daily':{'days'}, 'market':{'manual'}, 'publicity':{'manual'}, 'catalog':{'manual','incremental'},
-              'focus':{'manual','keys'}, 'history':{'manual','keys'}, 'detail':{'manual','keys'},
+              'verify':{'keys'},'focus':{'manual','keys'}, 'history':{'manual','keys'}, 'detail':{'manual','keys'},
               'icon':{'number'}}
     if op not in fields or params.keys() - fields[op]:
         raise ValueError('请求参数无效')
@@ -31,7 +31,7 @@ def request_body(op, params):
         check_days(params.get('days'))
     if 'keys' in fields[op]:
         keys = params.get('keys')
-        if (type(keys) is not list or not 1 <= len(keys) <= (8 if op=='focus' else 1)
+        if (type(keys) is not list or not 1 <= len(keys) <= (8 if op in ('focus','verify') else 1)
                 or any(type(k) is not str or not PUBLIC_ID.fullmatch(k) for k in keys)):
             raise ValueError('商品编号无效')
     if op == 'icon' and (type(params.get('number')) is not int or not 0 < params['number'] < 10**10):

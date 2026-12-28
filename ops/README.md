@@ -22,6 +22,12 @@
 - market 附带 singles、dailyVersions、references 和 coverage。独立只读 summary 用于在售请求失败或日报改版，旧客户端可继续读取原字段。focus 每批八个，按 history 返回 queued、running、deferred、failed、invalid、complete 或 empty。详情继续通过有界队列采集。
 - 发布白名单包含 quotes.py。切换前应以 SQLite 备份接口和一致的 JSON 副本留档。优先在副本验证同款映射和日报变化，禁止改写观测时间。
 
+## 在售核验和日报来源
+
+- 对外 market 保留兼容行，rawDifferences 提供有差异的爱剑三原始行。仅本地拉取起止时间可确认，上游快照时间未知。单品直查优先，明细单独记录时间。单品核验超过原有一小时周期即标记过期。无直查的第三方快照沿用原预警时效上限两小时，到期退出持仓估值。第三方候选不得触发挂牌提醒。
+- verify 只接收最多 8 个公开键，复用原队列、限速和首屏查询。每次全表成功后队列空闲时最多轮换两个样品。完整分页只供详情使用。选择与阈值留在本机。status 的 requests 是本次启动后万宝楼公示、在售首页及后续页的实际请求尝试次数。
+- market_days 仍然保存三元组和原校验摘要。附表 market_day_sources 单独计算摘要，wbl 代表万宝楼直查，aijx3 代表参考快照，缺项为历史来源未知。近 30 个完整自然日的 W 记录按样本加权，页数或覆盖存疑时禁止均价预警。成交真实性未独立验证。
+
 ## 部署与校验
 
 在已配置 SSH 的维护机，从项目根目录执行部署。需要 Python、pip、OpenSSH 和远端 Debian 的 systemd、Python 3.11 及以上版本。部署账号需要对指定目录和 systemd 具有管理权限。不要把私钥放进项目。

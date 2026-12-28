@@ -14,7 +14,7 @@ import db
 import daily_market
 from daily_market import beijing_day
 import insights
-from quotes import merge, snapshot_quote, reference_day, collapsed
+from quotes import merge, snapshot_quote, reference_day, collapsed, check_state, verified, conflict, reference_info
 import item_art
 from sources import PublicFeed, Unavailable, cents
 
@@ -50,6 +50,9 @@ class Market:
         self.running = {}
         self.summary_supported = None
         self.focus_after = {}
+        self.verify_supported = None
+        self.verify_queue = {}
+        self.verify_after = {}
         self.focus_cursor = None
         self.stop = threading.Event()
         self.feed = PublicFeed()
@@ -159,14 +162,20 @@ class Market:
         ts = quote.get('quoted') or 0
         if quote.get('low') and beijing_day(ts)==today and ts >= records.get(today,(0,0,0))[2]:
             records[today] = (quote['low'],quote.get('count'),ts)
+        sources = {day:json.loads(raw) for day,raw in self.conn.execute(
+            'SELECT day,payload FROM market_day_sources WHERE day BETWEEN ? AND ?',(today-29,today))}
         points = []
         for day in range(today-29,today+1):
             price,count,_ = records.get(day,(None,None,None))
+            meta = sources.get(day,{})
+            origin = meta.get(ref,meta.get(name,'unknown'))
+            if day==today and price and ts==records[day][2] and verified(quote):
+                origin = 'wbl'
             points.append(dict(day=(date(1970,1,1)+timedelta(days=day)).isoformat(),
-                               price=price,samples=count))
+                               price=price,samples=count,origin=origin))
         return points
 
-    def sync_days(self, manifest, progress, *, retry=True):
+    def sync_days(self, manifest, progress, *, retry=True, sources=None):
         """按服务器目录增量补齐全市场缓存，每批独立提交，失败后从缺口续传。"""
         today = beijing_day(stamp())
         if not isinstance(manifest,dict) or len(manifest)>daily_market.WINDOW:
@@ -174,7 +183,10 @@ class Market:
         with self.lock, self.conn as conn:
             daily_market.save(conn,[],today)
             cache = daily_market.versions(conn,today)
-        missing = [int(day) for day,v in manifest.items() if cache.get(day)!=v
+            known_sources = daily_market.source_versions(conn,today)
+        sources = sources or {}
+        missing = [int(day) for day,v in manifest.items() if (cache.get(day)!=v or
+                   (day in sources and sources[day]!=known_sources.get(day)))
                    and today-daily_market.WINDOW < int(day) <= today]
         missing.sort(key=lambda day:(today-day not in (1,7),-day))
         changed = []
@@ -188,7 +200,7 @@ class Market:
             except (OSError,Unavailable):
                 failed.extend(batch)
                 continue
-            records = []
+            records, metadata = [], {}
             for day in batch:
                 try:
                     item = data[str(day)]
@@ -198,21 +210,33 @@ class Market:
                     if record[1]!=manifest[str(day)]:
                         changed.append(day)
                         continue
+                    if item.get('sourceVersion') or str(day) in sources:
+                        meta = daily_market.encode_sources(day,item['sources'],item['rows'])
+                        if meta[1]!=item['sourceVersion']:
+                            raise ValueError('日报来源校验失败')
+                        if sources.get(str(day),meta[1])!=meta[1]:
+                            changed.append(day)
+                            continue
+                        metadata[day] = meta
                     records.append(record)
                 except (KeyError,ValueError,TypeError):
                     failed.append(day)
             with self.lock, self.conn as conn:
                 # 并发任务已提交了另一版本时交给下一轮重新核实。
                 live = daily_market.versions(conn,today)
-                valid = [r for r in records if live.get(str(r[0]))==cache.get(str(r[0]))]
-                daily_market.save(conn,valid,today)
+                current_sources = daily_market.source_versions(conn,today)
+                valid = [r for r in records if live.get(str(r[0]))==cache.get(str(r[0]))
+                         and current_sources.get(str(r[0]))==known_sources.get(str(r[0]))]
+                daily_market.save(conn,valid,today,[metadata[r[0]] for r in valid if r[0] in metadata])
                 saved += len(valid)
                 self.rev += 1
         if changed and retry:
-            fresh = self.summary().get('dailyVersions',{})
-            if not fresh:
-                fresh = self.relay.call('market',manual=False).get('dailyVersions',{})
-            saved += self.sync_days({str(d):fresh[str(d)] for d in changed},progress,retry=False)
+            index = self.summary()
+            if not index.get('dailyVersions'):
+                index = self.relay.call('market',manual=False)
+            fresh = index.get('dailyVersions',{})
+            saved += self.sync_days({str(d):fresh[str(d)] for d in changed},progress,retry=False,
+                                    sources=index.get('dailySources'))
         elif changed:
             failed.extend(changed)
         if failed:
@@ -245,6 +269,9 @@ class Market:
             quotes = self.quotes()
             cutoff = reference_day(stamp())
             for q in quotes.values():
+                reference_info(q)
+                q['checkState'] = check_state(q,stamp())
+                q['verifiedTime'] = verified(q) or None
                 if q.get('referenceTime',0)<cutoff and ('average' in q or q.get('referenceTime')):
                     q['staleReference'] = True
                     if page=='holdings':
@@ -254,6 +281,9 @@ class Market:
             if page == 'holdings':
                 groups = insights.positions(self.resolve)
                 self.add_changes(groups, quotes)
+                for q in quotes.values():
+                    if q['checkState'] in ('核验过期','快照过期'):
+                        q['low'] = None
                 return insights.valuations(groups, quotes)
             watches = self.watch_keys()
             rules = defaultdict(list)
@@ -286,6 +316,8 @@ class Market:
         action = data['action']
         key = self.redirects.get(data.get('key'),data.get('key'))
         if action == 'refresh':
+            if data.get('scope') not in ('catalog','basic','detail'):
+                raise ValueError('无法刷新该项目')
             return self.start_job(data['scope'], key, manual=bool(data.get('manual',True)))
         with self.lock, self.conn as conn:
             if action == 'seen':
@@ -315,17 +347,21 @@ class Market:
                 conn.execute('DELETE FROM rules WHERE id=? AND key=?',(data['id'],key))
             else:
                 raise ValueError('操作无效')
-            if action in ('enable','add'):
-                self.evaluate(key, self.quotes().get(key, {}))
+            if action in ('enable','add') and data.get('enabled',True):
+                quote = self.quotes().get(key, {})
+                self.evaluate(key, quote)
+                if check_state(quote,stamp())!='已核验' and data.get('field','low')=='low':
+                    self.queue_check(key,quote)
             self.rev += 1
         return {'ok': True}
 
     def evaluate(self, key, quote):
         for rule in self.conn.execute('SELECT * FROM rules WHERE key=? AND enabled=1', (key,)).fetchall():
             ts = stamp()
-            if rule['field']=='low' and not ts-7200 <= quote.get('quoted',0) <= ts+60:
+            if rule['field']=='low' and check_state(quote,ts)!='已核验':
                 continue
-            if rule['field']=='average' and not reference_day(ts) <= quote.get('referenceTime',0) <= ts+60:
+            if rule['field']=='average' and (not reference_day(ts)<=quote.get('referenceTime',0)<=ts+60
+                    or quote.get('referenceLimited') or quote.get('referenceFailed') or quote.get('samples')==0):
                 continue
             price = quote.get(rule['field'])
             if price is None:
@@ -338,6 +374,46 @@ class Market:
                 self.conn.execute("""
                     INSERT INTO events(stamp,name,field,compare,threshold,price) VALUES(?,?,?,?,?,?)
                 """, (stamp(),self.items[key]['name'],rule['field'],rule['compare'],rule['threshold'],price))
+
+    def queue_check(self,key,quote):
+        # 条件只影响本机顺序，外发请求只有公开商品键。
+        if self.verify_supported is False or key not in self.products:
+            return
+        low = (quote.get('snapshot') or {}).get('low')
+        urgent = False
+        for rule in self.conn.execute("SELECT * FROM rules WHERE key=? AND enabled=1 AND field='low'",(key,)):
+            urgent |= bool(rule['active'] or low is None or
+                           (low<rule['threshold'] if rule['compare']=='lt' else low>rule['threshold']))
+        self.verify_queue[key] = max(int(urgent),self.verify_queue.get(key,0))
+
+    def verify_batch(self):
+        # 每次最多八个。暂缓项回到队尾，避免头部失败饿死其他键。
+        now = stamp()
+        with self.lock:
+            ready = [k for k in self.verify_queue if self.verify_after.get(k,0)<=now]
+            batch = sorted(ready,key=lambda k:-self.verify_queue[k])[:8]
+            if not batch or not self.relay or self.verify_supported is False:
+                return {}
+            priority = {k:self.verify_queue.pop(k) for k in batch}
+        try:
+            rows = self.relay.call('verify',keys=batch,timeout=10)
+        except (OSError,Unavailable) as exc:
+            if '400' in str(exc):
+                self.verify_supported = False
+                return {}
+            rows = {}
+        with self.lock:
+            for key in batch:
+                row = rows.get(key,{})
+                state = row.get('state','failed')
+                q = row.get('quote',{})
+                if (state in ('complete','empty') or row.get('failed')==['公示']) and verified(q):
+                    self.store({key:q})
+                    self.verify_after.pop(key,None)
+                elif state!='invalid':
+                    self.verify_queue[key] = priority[key]
+                    self.verify_after[key] = now + (15 if state in ('running','queued') else 60)
+        return dict(checked=len(batch))
 
     def store(self, changes, *, alerts=True, snapshot=None):
         with self.lock, self.conn as conn:
@@ -353,7 +429,14 @@ class Market:
                     continue
                 conn.execute('INSERT OR REPLACE INTO quotes VALUES(?,?)', (key, dump(quote)))
                 if alerts and key in watched:
-                    self.evaluate(key,{name:quote[name] for name in quote if name in fields})
+                    if fields.get('snapshot') and check_state(quote,stamp())!='已核验':
+                        self.queue_check(key,quote)
+                    observed = quote.copy()
+                    if 'quoted' not in fields or fields.get('quoted')!=quote.get('quoted'):
+                        observed.pop('low',None)
+                    if 'referenceTime' not in fields or fields.get('referenceTime')!=quote.get('referenceTime'):
+                        observed.pop('average',None)
+                    self.evaluate(key,observed)
             self.rev += 1
 
     def sync(self, progress, manual=False):
@@ -461,7 +544,7 @@ class Market:
         return self.apply_snapshot(quotes, started, direct) | info
 
     def apply_snapshot(self, quotes, started, direct=(), *, publicity=False, confirmed=False,
-                       singles=None, alerts=True):
+                       singles=None, alerts=True, finished=None, upstream=None):
         source = 'publicity' if publicity else 'market'
         field = 'noticeCount' if publicity else 'count'
         with self.lock:
@@ -486,7 +569,7 @@ class Market:
                 with self.conn as conn:
                     conn.executemany('INSERT OR IGNORE INTO items VALUES(?,?)',[(k,dump(v)) for k,v in extra.items()])
                     self.index(self.items | extra)
-            board = dict(started=started,rows=quotes)
+            board = dict(started=started,finished=finished or started,upstreamTime=upstream,rows=quotes)
             changes = {}
             for key,row in self.products.items():
                 if key not in direct:
@@ -517,10 +600,17 @@ class Market:
                     raise Unavailable('暂无快照')
                 good = '失败' not in data['status']
                 audit = board.get('audit',{})
-                if audit and (not audit.get('accepted') or audit.get('names')!=len(board['rows'])):
+                raw = board['rows'].copy()
+                for name,value in board.get('rawDifferences',{}).items():
+                    if value is None:
+                        raw.pop(name,None)
+                    else:
+                        raw[name] = value
+                if audit and (not audit.get('accepted') or audit.get('names')!=len(raw)):
                     raise Unavailable('快照校验异常')
-                applied = self.apply_snapshot(board['rows'],board['started'],publicity=group=='publicity',
-                    confirmed=audit.get('confirmed') is True, singles=data.get('singles'),alerts=good)
+                applied = self.apply_snapshot(raw,board['started'],publicity=group=='publicity',
+                    confirmed=audit.get('confirmed') is True, singles=data.get('singles'),alerts=good,
+                    finished=board.get('finished'),upstream=board.get('upstreamTime'))
                 result[group+'Time'] = applied['observed']
                 result[group+'Status'] = data['status']
                 received = True
@@ -542,7 +632,7 @@ class Market:
         self.store({k:q for k,q in refs.items() if k in self.products and q.get('referenceTime')})
         if 'dailyVersions' in summary:
             try:
-                result['daysUpdated'] = self.sync_days(summary['dailyVersions'],progress)
+                result['daysUpdated'] = self.sync_days(summary['dailyVersions'],progress,sources=summary.get('dailySources'))
                 result['daysAvailable'] = len(summary['dailyVersions'])
             except (Unavailable,OSError,ValueError,TypeError,KeyError,sqlite3.Error):
                 failures.append('万宝楼历史行情')
@@ -552,6 +642,13 @@ class Market:
             quotes = self.quotes()
         now = stamp()
         missing = [k for k in dict.fromkeys(keys) if quotes.get(k,{}).get('referenceTime',0)<reference_day(now)]
+        if summary.get('verifySupported'):
+            self.verify_supported = True
+            with self.lock:
+                for k in dict.fromkeys(keys):
+                    q = quotes.get(k,{})
+                    if check_state(q,now)!='已核验':
+                        self.queue_check(k,q)
         result['focus'] = self.request_missing(missing,manual,progress)
         if any(result['focus'].get(s) for s in ('failed','invalid','deferred')):
             failures.append('部分重点外观')
@@ -596,10 +693,12 @@ class Market:
             self.focus_cursor = batch[-1]
         return dict(counts)
 
-    def remote_detail(self, key, progress, manual):
+    def remote_detail(self, key, progress, manual, *, history_only=False):
         # 两个操作共用一个等待期限。先呈现已有摘要，待同一键的后台任务完成再取明细。
         end = time.monotonic()+180
-        pending = {'history':'参考价','detail':'挂牌明细'}
+        pending = {'history':'参考价'}
+        if not history_only:
+            pending['detail'] = '挂牌明细'
         failures, completed = [], []
         for delay in (0,3,5)+(8,)*22:
             if not pending or time.monotonic()+delay>=end or self.stop.wait(delay):
@@ -646,10 +745,10 @@ class Market:
 
     def start_job(self, scope, key=None, manual=False):
         with self.lock:
-            if scope not in ('catalog','basic','detail') or scope == 'detail' and key not in self.items:
+            if scope not in ('catalog','basic','detail','verify','reference') or scope in ('detail','reference') and key not in self.items:
                 raise ValueError('无法刷新该项目')
             key = self.redirects.get(key,key)
-            job = 'detail:' + key if scope == 'detail' else scope
+            job = scope+':' + key if scope in ('detail','reference') else scope
             if self.stop.is_set() or job in self.running:
                 return {'started':False}
             row = self.conn.execute('SELECT attempt,success,info,error FROM jobs WHERE id=?',(job,)).fetchone()
@@ -663,7 +762,7 @@ class Market:
                         and row[2] in (None,'{}')):
                     saved = self.conn.execute('SELECT payload FROM quotes WHERE key=?',(key,)).fetchone()
                     quote = json.loads(saved[0]) if saved else {}
-                    missing = ('trend' not in quote or
+                    missing = ('trend' not in quote or conflict(quote) or
                                quote.get('listingTime',0)<quote.get('quoted',0))
                 if not missing:
                     return {'started':False}
@@ -684,6 +783,10 @@ class Market:
         try:
             if scope == 'catalog':
                 info = self.sync(progress,manual)
+            elif scope == 'verify':
+                info = self.verify_batch()
+            elif scope == 'reference':
+                info = self.remote_detail(key,progress,True,history_only=True)
             elif scope == 'basic':
                 info = self.remote_basic(progress,manual) if self.relay else self.basics(progress)
             else:
@@ -708,18 +811,18 @@ class Market:
                     self.conn.close()
 
     def check_monitored(self):
-        # 仅为用户已启用均价提醒的外观续查详情。每轮只派发一个，避免并发挤占用户查询。
+        # 仅为用户已启用均价提醒的外观续查 W 样本。每轮只派发一个，避免并发挤占用户查询。
         with self.lock:
-            if self.stop.is_set() or any(job.startswith('detail:') for job in self.running):
+            if self.stop.is_set() or any(job.startswith(('detail:','reference:')) for job in self.running):
                 return
             row = self.conn.execute("""
-                SELECT r.key FROM rules AS r LEFT JOIN jobs AS j ON j.id='detail:'||r.key
+                SELECT r.key FROM rules AS r LEFT JOIN jobs AS j ON j.id='reference:'||r.key
                 WHERE r.enabled AND r.field='average'
                     AND MAX(IFNULL(j.attempt,0),IFNULL(j.success,0))<=?
                 ORDER BY IFNULL(j.attempt,0) LIMIT 1
             """, (stamp()-3600,)).fetchone()
             if row and row[0] in self.items:
-                self.start_job('detail', row[0])
+                self.start_job('reference', row[0])
 
     def launch(self):
         from relay import Relay
@@ -735,6 +838,8 @@ class Market:
                     retry = self.conn.execute("SELECT 1 FROM jobs WHERE id='catalog' AND (error IS NOT NULL OR info LIKE '%noticeError%') AND attempt<=?",(stamp()-300,)).fetchone()
                 if retry:
                     self.start_job('catalog')
+                if self.verify_queue and self.verify_supported:
+                    self.start_job('verify',manual=True)
                 self.check_monitored()
                 self.stop.wait(15)
         threading.Thread(target=monitor,daemon=True).start()

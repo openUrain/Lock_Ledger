@@ -81,6 +81,8 @@ def positions(resolve):
 
 def valuations(groups, quotes):
     totals = dict(qty=sum(g['qty'] for g in groups), cost=sum(g['cost'] for g in groups))
+    totals['verifiedQty'] = sum(g['qty'] for g in groups if quotes.get(g['key'],{}).get('checkState')=='已核验'
+                                and quotes.get(g['key'],{}).get('low'))
     for field in ('low', 'average'):
         value = covered = cost = 0
         times = []
@@ -91,6 +93,8 @@ def valuations(groups, quotes):
                 group['unitCost'] = (group['cost'] + group['qty'] // 2) // group['qty']
                 group['netLow'] = None if rate is None else rate - (rate * 5 + 50) // 100
                 group['reference'] = quote.get('average')
+                group.update({k:quote.get(k) for k in ('checkState','verifiedTime','snapshot','samples',
+                             'referenceDays','referenceTime','referenceLimited','staleReference')})
             instant = quote.get('quoted' if field == 'low' else 'referenceTime')
             if rate is not None and instant:
                 times.append(instant)

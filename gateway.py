@@ -7,7 +7,7 @@ import logging
 import queue
 import re
 from collections import Counter
-from quotes import merge, snapshot_quote
+from quotes import merge, snapshot_quote, check_state, conflict
 
 PUBLIC_ID = re.compile(r"(?:[a-z]{2,24}_[0-9]{1,18}|listed_[0-9a-f]{24})")
 import threading
@@ -35,13 +35,13 @@ def validate(req, collector):
         n = req.get('number')
         if type(n) is not int or not 0 < n < 10**10 or n not in collector.icons:
             raise ValueError
-    elif op in ('focus', 'detail', 'history'):
+    elif op in ('focus', 'detail', 'history','verify'):
         allowed.add('keys')
         keys = req.get('keys')
-        if type(keys) is not list or not 1 <= len(keys) <= (8 if op == 'focus' else 1):
+        if type(keys) is not list or not 1 <= len(keys) <= (8 if op in ('focus','verify') else 1):
             raise ValueError
         if any(type(k) is not str or not PUBLIC_ID.fullmatch(k) or
-               (op!='focus' and collector.redirects.get(k,k) not in collector.products) for k in keys):
+               (op not in ('focus','verify') and collector.redirects.get(k,k) not in collector.products) for k in keys):
             raise ValueError
         if len(set(keys)) != len(keys):
             raise ValueError
@@ -92,8 +92,21 @@ class Gateway:
         self.counts = Counter()
         self.since = {}
         self.c.queue_stats = self.stats
+        if workers:
+            self.c.sample_quotes = self.sample_quotes
         for _ in range(workers):
             threading.Thread(target=self.work, daemon=True).start()
+
+    def sample_quotes(self, started):
+        # 一小时只额外轮换两个在售摘要，优先让出容量给用户正在查看的商品。
+        if not self.tasks.empty():
+            return
+        keys = sorted({self.c.exact[n]['key'] for n in self.c.boards['market']['rows'] if n in self.c.exact})
+        if keys:
+            for i in range(min(2,len(keys))):
+                key = keys[(started//3600*2+i)%len(keys)]
+                if self.c.singles.get(key,{}).get('quoted',0)<started:
+                    self.enqueue('verify',key,2)
 
     def stats(self):
         with self.lock:
@@ -110,9 +123,11 @@ class Gateway:
             errors = []
             try:
                 if op == 'history':
-                    errors = self.c.history(key, False)['failed']
+                    errors = self.c.history(key, True)['failed']
                 elif op == 'icon':
                     self.c.get_icon(key)
+                elif op == 'verify':
+                    errors = self.c.fetch(key, False, True)['failed']
                 else:
                     errors = self.c.fetch(key, True, True)['failed']
             except Exception as exc:
@@ -120,6 +135,8 @@ class Gateway:
                 print('query retained',op,type(exc).__name__,flush=True)
             finally:
                 with self.lock:
+                    if op in ('verify','detail'):
+                        self.snapshot.pop(('market',False),None)
                     self.active.discard(tag)
                     self.inflight.discard(tag)
                     self.since.pop(tag,None)
@@ -134,6 +151,8 @@ class Gateway:
     def enqueue(self, op, key, priority=0):
         tag = (op,key)
         with self.lock:
+            if op=='verify' and ('detail',key) in self.inflight:
+                return 'running'
             if tag in self.inflight:
                 return 'running' if tag in self.active else 'queued'
             if self.after.get(tag,0)>time.monotonic():
@@ -152,9 +171,11 @@ class Gateway:
 
     def summary(self):
         with self.c.guard:
-            references = {k:q for k,q in self.c.references.items() if k in self.c.products}
+            references = {k:dict(q,referenceFailed=True) if k in self.c.history_failures else q
+                          for k,q in self.c.references.items() if k in self.c.products}
             return dict(references=references,singles=self.c.summaries(),
-                        dailyVersions=self.c.archive.versions(self.c.market_day()),
+                        verifySupported=True,dailyVersions=self.c.archive.versions(self.c.market_day()),
+                        dailySources=self.c.archive.source_versions(self.c.market_day()),
                         coverage=dict(total=len(self.c.products),
                             failed=len(self.c.products.keys() & self.c.history_failures.keys()),
                             current=sum(self.c.current_history(q) for q in references.values())))
@@ -174,7 +195,9 @@ class Gateway:
                 board = dict(board, rows={k:v for k,v in board['rows'].items() if k not in c.seed})
             data = dict(board=board, status=c.status.get(op, '已更新'))
             if op == 'market':
-                data.update(self.summary())
+                with c.guard:
+                    data['board'] = c.effective_board(board)
+                    data.update(self.summary())
             return data
         if op == 'icon':
             n = req['number']
@@ -196,29 +219,34 @@ class Gateway:
             else:
                 q = merge(c.singles.get(key,{}),c.cached(c.state/(key+'.json')))
                 # 一小时内也可能已发布更新的全表，旧明细只能作为上次观测。
-                board = c.boards.get('market')
-                if op=='detail' and 'prices' in q and board and board['started']>q.get('listingTime',0):
-                    q = merge(q,snapshot_quote(c.products[key],board))
-                if op=='focus':
-                    for source in ('market','publicity'):
+                if op in ('focus','verify','detail'):
+                    for source in (('market',) if op=='detail' else ('market','publicity')):
                         board = c.boards.get(source)
-                        if board and board['rows']:
+                        if board and board['rows'] and (op!='detail' or q):
                             q = merge(q,snapshot_quote(c.products[key],board,source=='publicity'))
+                if op in ('focus','verify'):
                     q = {k:v for k,v in q.items() if k not in ('prices','listingTime')}
-                    q.update(history)
+                    if op=='focus':
+                        q.update(history)
             with self.lock:
-                if operation=='history' and c.current_history(history) and (op=='focus' or q):
+                # 只有用户手动核对旧版缺少分页证据的记录才重读当期样本。
+                inspect_old = (op=='history' and req.get('manual') and 'referencePages' not in history
+                               and time.time()-history.get('referenceTime',0)>=3600)
+                if (operation=='history' and c.current_history(history) and (op=='focus' or q)
+                        and not inspect_old and tag not in self.inflight and tag not in self.failed):
                     state = 'complete' if history.get('samples') else 'empty'
                     self.failed.pop(tag,None)
+                elif operation=='verify' and check_state(q,int(time.time()))=='已核验':
+                    state = 'complete' if q.get('count') else 'empty'
                 elif operation=='detail' and tag not in self.inflight and tag not in self.failed and (
-                        'prices' in q and q.get('listingTime',0)>=time.time()-(60 if req.get('manual') else 3600)):
+                        not conflict(q) and 'prices' in q and q.get('listingTime',0)>=time.time()-(60 if req.get('manual') else 3600)):
                     state = 'complete' if q.get('count') else 'empty'
                 else:
-                    state = self.enqueue(operation,key,int(op=='focus'))
+                    state = self.enqueue(operation,key,int(op in ('focus','verify')))
                     if state=='cooldown':
-                        state = 'complete' if q else 'deferred'
+                        state = 'complete' if q and op!='verify' and not conflict(q) else 'deferred'
                 failed = list(self.failed.get(tag,[])) if state=='failed' else []
-            if not q and op!='focus' and state in ('queued','running','deferred'):
+            if not q and op not in ('focus','verify') and state in ('queued','running','deferred'):
                 return None
             results[requested] = dict(quote=q,failed=failed,pending=state in ('queued','running'),
                                       state=state,canonical=key)

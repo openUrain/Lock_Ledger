@@ -27,7 +27,7 @@ def serve(body,timeout):
     if op=='summary':
         return dict(dailyVersions={},references={key:dict(average=78800,samples=1,referenceTime=now)})
     if op=='history':
-        return {key:dict(quote=dict(average=78800,samples=1,referenceTime=now),failed=[])}
+        return {key:dict(quote=dict(average=78800,samples=1,referenceTime=now,referenceDays=1),failed=[])}
     if op=='detail':
         assert ready.wait(18)
         return {key:dict(quote=dict(count=420,low=79900,prices=[79900]*420,listingTime=now,quoted=now),failed=[])}
@@ -48,16 +48,31 @@ with patch.object(m.relay,'_post',side_effect=serve):
         expect(label).to_contain_text('公示 '+ui_time(now))
         p.fill('#market-query',name)
         snap(p,'source-times')
+        expect(p.locator('#market-table [data-open=bundle_91171]')).to_contain_text('快照过期')
         p.locator('#market-table [data-open=bundle_91171] .product').click()
         expect(p.locator('#market-body')).to_contain_text('775.00')
         expect(p.locator('#market-body')).to_contain_text('采集完整明细')
         ready.set()
         expect(p.locator('#market-body .prices li')).to_have_count(420,timeout=12000)
         expect(p.locator('#market-body')).to_contain_text('799.00')
+        expect(p.locator('#market-body')).to_contain_text('爱剑三 W 类参考均价')
+        expect(p.locator('#market-body')).to_contain_text('最近核验')
+        expect(p.locator('#market-body')).to_contain_text('上游快照时间 未知')
         snap(p,'detail-complete')
         p.keyboard.press('Escape')
         go(p,'holdings')
         expect(p.locator('#hold-totals')).to_contain_text('+9.05')
+        expect(p.locator('#hold-totals')).to_contain_text('已核验 1 件')
+        expect(p.locator('#holdings-table')).to_contain_text('已核验')
+        m.apply_snapshot({name:dict(low=77500,count=420)},now+1)
+        go(p,'market')
+        expect(p.locator('#market-table [data-open=bundle_91171]')).to_contain_text('待核验')
+        expect(p.locator('#market-table [data-open=bundle_91171]')).to_contain_text('799.00')
+        snap(p,'verification-pending')
+        go(p,'holdings')
+        expect(p.locator('#holdings-table')).to_contain_text('待核验')
+        expect(p.locator('#hold-totals')).to_contain_text('已核验 0 件')
+        snap(p,'holdings-pending')
         go(p,'inventory')
         inventory(p,name,'测试','梦江南').click()
         p.click('#btn-sell')

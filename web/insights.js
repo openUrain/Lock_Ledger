@@ -22,7 +22,16 @@ const report = e => toast(e.message, true);
 const action = (name, fn) => $(name).addEventListener('click', () => fn().catch(report));
 const info = (label, val) => '<div><dt>' + label + '</dt><dd>' + val + '</dd></div>';
 const issue = job => job.error || JSON.parse(job.info || '{}').noticeError || '';
-const referenceLabel = r => money(r.average) + (r.staleReference ? '（过期 ' + timeLabel(r.referenceTime).split(' ')[0] + '）' : '');
+const referenceLabel = r => (r.samples === 0 && r.referenceTime ? '无样本' : money(r.average)) +
+  (r.staleReference ? '（过期 ' + timeLabel(r.referenceTime).split(' ')[0] + '）' : '');
+const evidence = r => '最近拉取 ' + timeLabel(r.snapshot?.start) + ' 至 ' + timeLabel(r.snapshot?.end) +
+  '　上游快照时间 ' + (r.snapshot?.upstream ? timeLabel(r.snapshot.upstream) : '未知') +
+  '　万宝楼最近核验 ' + timeLabel(r.verifiedTime);
+const stateTag = r => '<small class="kind" title="' + esc(evidence(r)) + '">' + esc(r.checkState || '待核验') + '</small>';
+const referenceNote = r => (r.samples == null ? '暂无有效记录' : r.samples + ' 条样本 · ' +
+  (r.referenceDays == null ? '有效天数未知' : r.referenceDays + ' 个有效日')) +
+  (r.referenceFailed ? ' · 采集失败，保留上次记录' : '') + (r.referenceLimited ? ' · 样本覆盖受限，暂停均价预警' : '') + ' · 最近更新 ' + timeLabel(r.referenceTime);
+
 const noticeLabel = row => row.noticeCount == null ? '暂无公示数据' :
   (row.noticeSource || '公示') + '　' + timeLabel(row.noticeTime);
 const lists = {};
@@ -103,9 +112,9 @@ function drawList(page) {
         button(summary,'data-detail="' + esc(row.key) + '"') + '</td>' :
       '<td class="num" title="' + esc(noticeLabel(row)) + '">' + (row.noticeCount ?? '—') + '</td>' +
       '<td class="num">' + (row.count ?? '—') + '</td><td class="num fineprint" title="' +
-        esc(row.provider) + '">' + (row.quoted ? timeLabel(row.quoted) : '—') + '</td>';
+        esc(evidence(row)) + '">' + timeLabel(row.verifiedTime || row.snapshot?.end || row.quoted) + '</td>';
     return '<tr data-open="' + esc(row.key) + '"><td>' + product(row) +
-      '<small class="kind">' + tag + '</small></td><td class="num">' + money(row.low) +
+      '<small class="kind">' + tag + '</small>' + stateTag(row) + '</td><td class="num">' + money(row.low) +
       '</td>' + tail + '<td class="num">' + favorite(row) + '</td></tr>';
   }, query ? '未找到匹配的外观' : '在市场行情中点击「☆ 自选」即可添加外观', query);
 }
@@ -138,11 +147,13 @@ function drawHoldings() {
     ' 件</strong><small>' + holdings.length + ' 种外观</small></div><div><span>持仓成本</span><strong>' +
     money(totals.cost) + '</strong><small>全部区服和账号</small></div><div><span>总盈亏 · ' + sourceLabel() +
     '</span><strong>' + gain(priced.value, priced.cost) + '</strong><small>覆盖 ' + priced.covered +
-    ' / ' + totals.qty + ' 件</small></div>';
+    ' / ' + totals.qty + ' 件' + (source === 'low' ? '，已核验 ' + totals.verifiedQty + ' 件' : '') + '</small></div>';
   drawTable('holdings', holdings, g => '<tr data-batch="' + holdings.indexOf(g) + '"><td>' +
     button('<span class="art-label">' + thumbnail(g) + esc(g.name) + '</span>', 'data-batch="' +
-      holdings.indexOf(g) + '"', 'product') + '<small class="kind">' + g.batches.length + ' 批 ›</small></td>' +
-    numeric([g.qty, money(g.unitCost), money(g.netLow), money(g.reference), movement(g,'dailyChange'),
+      holdings.indexOf(g) + '"', 'product') + '<small class="kind">' + g.batches.length + ' 批 ›</small>' +
+      stateTag(g) + '</td>' +
+    numeric([g.qty, money(g.unitCost), money(g.netLow), '<span title="' + esc(referenceNote(g)) + '">' +
+      money(g.reference) + '</span>', movement(g,'dailyChange'),
       movement(g,'weeklyChange'), gain(g[source],g.cost)]) + '</tr>', '暂无持仓，在库存管理中记录买入后即可查看');
 }
 
@@ -221,11 +232,15 @@ async function renderDetail() {
     info('参考均价',referenceLabel(r)) + info('参考最高价',money(r.high)) + info('参考最低价',money(r.bottom)) +
     '</dl><div class="fineprint">公示　' + esc(noticeLabel(r)) + '　　在售　' +
     esc(r.provider || '挂牌') + '　' + timeLabel(r.quoted) +
-    '<br>爱剑三 W 类记录' + (r.referenceName && r.referenceName !== r.name ? '「' + esc(r.referenceName) + '」' : '') +
-    ' · 近 30 个完整自然日' + (r.samples == null ? '' : ' · ' + r.samples + ' 条样本') + '　' + timeLabel(r.referenceTime) +
-    '<br>在售与公示分时采集，件数不可相加。参考记录未经逐笔成交核实。成交统计与热度暂缺，补值仅用于绘图。</div>' +
+    '<br>' + esc(r.checkState) + '　' + esc(evidence(r)) +
+    (r.snapshot && (r.snapshot.low !== r.low || r.snapshot.count !== r.count) ?
+      '<br>爱剑三参考快照　' + (r.snapshot.missing ? '无此商品，尚不能确认下架' :
+      money(r.snapshot.low) + ' / ' + r.snapshot.count + ' 件') : '') +
+    '<br>爱剑三 W 类参考均价 · 近 30 个完整自然日 · ' + esc(referenceNote(r)) +
+    (issue(job).includes('参考价') ? ' · 采集失败' : '') +
+    '<br>在售与公示件数不可相加。成交真实性未独立验证，沿用值仅供绘图。</div>' +
     '<section class="price-history"></section>' +
-    '<h3>在售明细 <small>万宝楼　' + (r.listingTime && !r.prices ? '上次完整采集 ' : '') + timeLabel(r.listingTime) + '</small></h3>' +
+    '<h3>在售明细 <small>万宝楼　' + (r.checkState !== '已核验' && r.listingTime ? '上次记录 ' : '') + (r.listingTime && !r.prices ? '上次完整采集 ' : '') + timeLabel(r.listingTime) + '</small></h3>' +
     (prices ? '<ul class="prices">' + prices + '</ul>' :
       '<p class="fineprint">' + (r.prices && r.count === 0 ? '暂无在售挂牌' : job.progress ? '正在采集完整明细' : '本轮尚无完整明细') + '</p>');
   drawTrend($('market-body').querySelector('.price-history'),r,position);

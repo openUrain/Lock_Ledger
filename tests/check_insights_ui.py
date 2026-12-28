@@ -16,7 +16,7 @@ today = date.today()
 curve = price_history({today - timedelta(days=i):[150000+i*100] for i in range(1,31) if i!=2},today)['trend']
 m.store({key: dict(low=190000, count=2, prices=[190000,210000],
                    noticeCount=7, noticeTime=now, noticeSource='公示测试',
-                   trend=curve,average=150000, high=165000, bottom=135000, samples=2,
+                   trend=curve,average=150000, high=165000, bottom=135000, samples=sum(row['samples'] for row in curve),
                    provider='本地测试', quoted=now, listingTime=now, referenceTime=now)})
 with m.conn as conn:
     conn.execute('INSERT INTO jobs(id,attempt,success) VALUES(?,?,?)', ('detail:' + key,now,now))
@@ -226,7 +226,7 @@ with browser(False) as p:
     p.get_by_role('button', name='计算说明').click()
     expect(guide).to_be_visible()
     expect(guide).to_contain_text('扣除 5% 手续费')
-    expect(guide).to_contain_text('暂时没有已核实的成交均价')
+    expect(guide).to_contain_text('成交真实性未独立验证')
     expect(guide).to_contain_text('最早报价')
     assert guide.bounding_box()['y'] >= p.locator('#hold-help').bounding_box()['y'] + 34
     snap(p,'valuation')

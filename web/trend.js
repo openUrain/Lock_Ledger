@@ -103,8 +103,9 @@ function plot(container, legends, points, listing, previous) {
     date.textContent=p.day.replaceAll('-','/');
     value.textContent=valid(p)?money(p.price):'—';
     samples.textContent=p.samples == null ? '—' : p.samples+(listing?' 件':' 条');
-    note.hidden=listing ? valid(p) : !!p.samples;
-    note.textContent=note.hidden?'':valid(p)?'沿用 '+shortDate(p.sourceDay)+' 的均价':'当日暂无有效价格';
+    note.hidden=listing ? false : !!p.samples;
+    note.textContent=listing && valid(p) ? ({wbl:'万宝楼已核验',aijx3:'爱剑三参考快照'}[p.origin] || '历史来源未知') :
+      note.hidden?'':valid(p)?'沿用 '+shortDate(p.sourceDay)+' 的均价':'当日暂无有效价格';
     svg.setAttribute('aria-valuenow',index+1);
     svg.setAttribute('aria-valuetext',[date.textContent,value.textContent,samples.textContent,note.textContent].join(' '));
     const horizontal=valid(p)?'M'+left+' '+y(p.price)+'H'+right:'';

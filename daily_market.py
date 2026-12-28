@@ -10,6 +10,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS market_days(
  day INTEGER PRIMARY KEY, version TEXT NOT NULL, payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS market_day_sources(
+ day INTEGER PRIMARY KEY, version TEXT NOT NULL, payload TEXT NOT NULL
+);
 """
 
 
@@ -41,8 +44,23 @@ def versions(conn, today):
         'SELECT day,version FROM market_days WHERE day BETWEEN ? AND ?', (today-WINDOW+1,today))}
 
 
-def save(conn, records, today):
+def encode_sources(day, sources, rows):
+    if not isinstance(sources,dict) or any(name not in rows or v not in ('wbl','aijx3') for name,v in sources.items()):
+        raise ValueError('日报来源异常')
+    raw = json.dumps(sources,sort_keys=True,ensure_ascii=False,separators=(',',':'))
+    return day,hashlib.sha256(raw.encode()).hexdigest(),raw
+
+
+def source_versions(conn,today):
+    return {str(d):v for d,v in conn.execute(
+        'SELECT day,version FROM market_day_sources WHERE day BETWEEN ? AND ?', (today-WINDOW+1,today))}
+
+
+def save(conn, records, today, sources=()):
     conn.executemany('INSERT OR REPLACE INTO market_days VALUES (?,?,?)', records)
+    conn.executemany('DELETE FROM market_day_sources WHERE day=?',[(r[0],) for r in records])
+    conn.executemany('INSERT OR REPLACE INTO market_day_sources VALUES (?,?,?)', sources)
+    conn.execute('DELETE FROM market_day_sources WHERE day < ?', (today-WINDOW+1,))
     conn.execute('DELETE FROM market_days WHERE day < ?', (today-WINDOW+1,))
 
 
@@ -63,10 +81,25 @@ class Archive:
             conn.execute('BEGIN IMMEDIATE')
             old = conn.execute('SELECT payload FROM market_days WHERE day=?',(day,)).fetchone()
             rows = json.loads(old[0]) if old else {}
+            previous = conn.execute('SELECT payload FROM market_day_sources WHERE day=?',(day,)).fetchone()
+            sources = json.loads(previous[0]) if previous else {}
+            changed = False
             for name,q in board['rows'].items():
+                if not single and sources.get(name)=='wbl':
+                    continue
                 if name not in rows or ts > rows[name][2] or (single and ts == rows[name][2]):
-                    rows[name] = [q['low'],q['count'],ts]
-            save(conn,[encode_day(day,rows)],today)
+                    value = [q['low'],q['count'],ts]
+                    source = 'wbl' if single else 'aijx3'
+                    if rows.get(name)!=value or sources.get(name)!=source:
+                        rows[name] = value
+                        sources[name] = source
+                        changed = True
+            if changed:
+                save(conn,[encode_day(day,rows)],today,[encode_sources(day,sources,rows)])
+
+    def source_versions(self,today):
+        with closing(sqlite3.connect(self.path)) as conn:
+            return source_versions(conn,today)
 
     def versions(self,today):
         with closing(sqlite3.connect(self.path)) as conn:
@@ -78,5 +111,8 @@ class Archive:
             raise ValueError('超出行情窗口')
         with closing(sqlite3.connect(self.path)) as conn:
             marks = ','.join('?' for _ in days)
-            return {str(day):dict(version=v,rows=json.loads(raw)) for day,v,raw in conn.execute(
-                f'SELECT day,version,payload FROM market_days WHERE day IN ({marks})',days)}
+            return {str(day):dict(version=v,rows=json.loads(raw),sourceVersion=sv,
+                                  sources=json.loads(meta) if meta else {})
+                    for day,v,raw,sv,meta in conn.execute(
+                        f'SELECT m.day,m.version,m.payload,s.version,s.payload FROM market_days m '
+                        f'LEFT JOIN market_day_sources s ON s.day=m.day WHERE m.day IN ({marks})',days)}

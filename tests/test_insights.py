@@ -233,7 +233,7 @@ class MarketTests(LedgerCase):
         self.change('add',field='low',compare='lt',threshold=300)
         self.change('add',field='average',compare='gt',threshold=500)
         for price in [300,299,290,None,280,300,299]:
-            self.m.store({self.key:dict(low=price*100 if price else None,average=55500,quoted=int(time.time()),referenceTime=int(time.time()))})
+            self.m.store({self.key:dict(low=price*100 if price else None,count=int(bool(price)),provider='万宝楼',average=55500,samples=1,quoted=int(time.time()),referenceTime=int(time.time()))})
         self.assertEqual(self.m.status()['unread'],3)
         self.change('enable',id=1,enabled=False)
         for price in [40000,28000]:
@@ -388,9 +388,9 @@ class MarketTests(LedgerCase):
         self.change('add',field='average',compare='gt',threshold=200)
         with patch.object(self.m,'start_job') as start:
             self.m.check_monitored()
-            start.assert_called_once_with('detail', self.key)
+            start.assert_called_once_with('reference', self.key)
             with self.m.conn as conn:
-                conn.execute('INSERT INTO jobs(id,attempt) VALUES(?,?)',('detail:' + self.key,int(time.time())))
+                conn.execute('INSERT INTO jobs(id,attempt) VALUES(?,?)',('reference:' + self.key,int(time.time())))
             self.m.check_monitored()
             start.assert_called_once()
             self.change('enable',id=1,enabled=False)

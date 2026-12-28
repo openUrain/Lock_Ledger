@@ -252,7 +252,7 @@
     <div class="market-note"><span id="watch-note"></span><span class="progress-note"></span></div>
     <div class="table-wrap"><table class="table" id="watch-table">
       <thead><tr><th>外观</th><th class="num" title="万宝楼在售最低单价，未扣税">在售最低</th>
-        <th class="num" title="爱剑三近 30 个完整自然日的样本均价">参考均价</th>
+        <th class="num" title="爱剑三 W 类参考均价，取近 30 个完整自然日的有效样本">参考均价</th>
         <th class="num" data-order="dailyChange" title="万宝楼税前在售最低价与昨天相比">单日涨跌</th>
         <th class="num" data-order="weeklyChange" title="万宝楼税前在售最低价与七天前相比">七日涨跌</th>
         <th class="num">预警条件</th><th class="num">管理</th></tr></thead><tbody></tbody>
@@ -273,9 +273,9 @@
       </button>
     </div>
     <div id="hold-guide" popover aria-labelledby="hold-help">
-      <p>持仓单价为全部区服和账号的剩余成本除以剩余数量。在售最低显示万宝楼扣除 5% 手续费后的单价。</p>
-      <p>总盈亏按各批次剩余数量计算，再扣除剩余成本。万宝楼按批次扣 5% 手续费，爱剑三直接按参考均价计算。缺价的持仓不计盈亏。</p>
-      <p>参考均价取爱剑三近 30 个完整自然日的记录，暂时没有已核实的成交均价。</p>
+      <p>持仓单价为全部区服和账号的剩余成本除以剩余数量。在售最低按每批扣除 5% 手续费。优先显示万宝楼直查，未直查的参考快照单独标注。</p>
+      <p>总盈亏按各批次剩余数量计算，再扣除剩余成本。万宝楼按批次扣 5% 手续费，爱剑三直接按参考均价计算。缺价或报价过期的持仓不计盈亏。待核验时可沿用一小时内的上次直查。悬停状态可看拉取与核验时间。</p>
+      <p>爱剑三 W 类参考均价取最近 30 个完整自然日的有效样本。成交真实性未独立验证。</p>
       <p>涨跌按万宝楼税前在售最低价与昨天、七天前最后一次有效报价比较。价格显示每件价差，幅度为价差除以对应日期的价格。按北京时间计日，缺价显示「—」。服务器保留近 90 天行情，启动后自动补齐可用日期。</p>
       <p id="history-state"></p>
       <p id="hold-freshness"></p>
@@ -284,7 +284,7 @@
     <div class="table-wrap"><table class="table" id="holdings-table">
       <thead><tr><th>外观</th><th class="num">数量</th><th class="num" title="剩余成本 ÷ 剩余数量">持仓单价</th>
         <th class="num" title="万宝楼在售最低单价，已扣 5% 手续费">在售最低<small>税后</small></th>
-        <th class="num" title="爱剑三近 30 个完整自然日的样本均价">参考均价</th>
+        <th class="num" title="爱剑三 W 类参考均价，取近 30 个完整自然日的有效样本">参考均价</th>
         <th class="num" data-order="dailyChange" title="万宝楼税前在售最低价与昨天相比">单日涨跌</th>
         <th class="num" data-order="weeklyChange" title="万宝楼税前在售最低价与七天前相比">七日涨跌</th>
         <th class="num" data-column="profit" data-order="profit"><div class="profit-head"><span>总盈亏</span>

@@ -182,7 +182,7 @@ class PublicFeed:
             data = self.read(WBL, dict(params, page=page))
             if page == 1:
                 total = int(data['total_record'])
-                if total >= 10000:
+                if not 0<=total<10000 or (total and int(data['total_page'])!=(total+9)//10):
                     raise Unavailable('挂牌数量超出单项查询范围')
             if not total and not data['list']:
                 return dict(low=None, count=0, prices=[])
@@ -190,10 +190,13 @@ class PublicFeed:
             if int(data['total_record']) != total or len(data['list']) != min(10, total - (page-1)*10):
                 raise Unavailable('挂牌分页异常')
             for row in data['list']:
-                if (row['state'] != 5 or row['info'] != name or row['single_unit_size'] != 1
+                if (row.get('goods_type',3)!=3 or row['state'] != 5 or row['info'] != name or row['single_unit_size'] != 1
                         or row['remain_unit_count'] != 1 or type(row['single_unit_price']) is not int
                         or row['single_unit_price'] <= 0):
                     raise Unavailable('挂牌名称或状态不符')
+                if (row['consignment_id'] in offers or
+                        offers and row['single_unit_price']<next(reversed(offers.values()))):
+                    raise Unavailable('在售排序或寄售编号异常')
                 offers[row['consignment_id']] = row['single_unit_price']
             if not details or page >= int(data['total_page']):
                 break
@@ -243,7 +246,10 @@ class PublicFeed:
                 break
         else:
             raise Unavailable('历史记录过多')
-        return price_history(daily, end)
+        result = price_history(daily, end)
+        # 实测热门品仅返回最近 300 条，未到窗口首日时不推断更早日期没有记录。
+        result.update(referencePages=page, referenceLimited=bool(total>=300 and last and last>start))
+        return result
 
     def market(self, progress, *, publicity=False, audit=None):
         """逐层核对上游总数、叶子分区和真实寄售 ID。各来源独立发布。"""
@@ -359,7 +365,8 @@ def price_history(daily, end):
         trend.append(dict(day=day.isoformat(), price=last, samples=len(values),
                           sourceDay=prior.isoformat() if prior else None))
     return dict(average=mean(prices) if prices else None, high=max(prices, default=None),
-                bottom=min(prices, default=None), samples=len(prices), trend=trend)
+                bottom=min(prices, default=None), samples=len(prices), trend=trend,
+                referenceDays=sum(bool(r['samples']) for r in trend))
 
 
 def cents(value):
