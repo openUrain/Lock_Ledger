@@ -1,3 +1,4 @@
+import { bindSwitch } from './switch.js';
 import { $, api, fmt, fmtProfit, toast } from './common.js';
 import { profitClass } from './appearance.js';
 import { positionPopover } from './trend.js';
@@ -73,50 +74,6 @@ function chartSwitch() {
     '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 12.5 6 6.5 10 9 14.5 3"/></svg>折线</button></div>';
 }
 
-function bindChartSwitch(curve) {
-  const control = curve.querySelector('.chart-switch');
-  const buttons = [...control.querySelectorAll('button')];
-  let drag;
-  function select(next) {
-    mode = next;
-    curve.dataset.mode = mode;
-    for (const btn of buttons) btn.setAttribute('aria-pressed', btn.dataset.chart === mode);
-  }
-  for (const btn of buttons) {
-    btn.onclick = e => {
-      if (!e.detail || !drag?.moved) select(btn.dataset.chart);
-    };
-    btn.onkeydown = e => {
-      if (!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
-      e.preventDefault();
-      const target = buttons[Number(e.key === 'ArrowRight' || e.key === 'End')];
-      select(target.dataset.chart);
-      target.focus();
-    };
-    btn.onpointerdown = e => {
-      if (e.button !== 0 || !e.isPrimary) return;
-      drag = { id:e.pointerId, x:e.clientX, moved:false };
-      btn.setPointerCapture(e.pointerId);
-    };
-  }
-  control.onpointermove = e => {
-    if (!drag || drag.id !== e.pointerId || !e.buttons) return;
-    if (!drag.moved && Math.abs(e.clientX - drag.x) < 4) return;
-    drag.moved = true;
-    const rect = control.getBoundingClientRect();
-    const fraction = (e.clientX - rect.left) / rect.width;
-    drag.next = fraction >= .5 ? 'line' : 'bar';
-    control.style.setProperty('--slide', Math.max(0, Math.min(100, (fraction - .25) * 200)) + '%');
-    control.classList.add('dragging');
-  };
-  control.onpointerup = control.onpointercancel = e => {
-    if (drag?.id !== e.pointerId) return;
-    if (drag.moved && e.type === 'pointerup') select(drag.next);
-    control.classList.remove('dragging');
-    control.style.removeProperty('--slide');
-    drag.id = null;
-  };
-}
 
 function graph(points, year) {
   const values = Object.values(points);
@@ -150,7 +107,10 @@ function graph(points, year) {
 
 function bindGraph(points) {
   const curve = $('period-content').querySelector('.curve');
-  bindChartSwitch(curve);
+  bindSwitch(curve.querySelector('.chart-switch'), button => {
+    mode = button.dataset.chart;
+    curve.dataset.mode = mode;
+  });
   const chart = curve.querySelector('.trend');
   axisObserver.disconnect();
   axisObserver.observe(chart);

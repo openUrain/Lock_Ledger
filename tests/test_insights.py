@@ -88,6 +88,118 @@ class MarketTests(LedgerCase):
     def change(self, action, **fields):
         self.m.change(dict(key=self.key,action=action,**fields))
 
+    def test_daily_changes_use_server_after_long_absence_and_persist(self):
+        from daily_market import beijing_day, encode_day
+        from relay import Relay
+        from json import loads
+        self.change('favorite',enabled=True)
+        self.buy(self.a,2,100,name='狐金')
+        self.m.relay = Relay()
+        today = beijing_day(int(time.time()))
+        midnight = today * 86400 - 28800
+        name = '金发·璨月蝶心'
+        records = {}
+        def price(age, low):
+            day = today-age
+            rows = {name:[low,1,midnight-age*86400]}
+            records[str(day)] = dict(version=encode_day(day,rows)[1],rows=rows)
+        for age in range(90):
+            price(age,15000 if age==7 else 10000)
+        price(0,12000)
+        requests = []
+        def serve(body,timeout):
+            req = loads(body)
+            if req['op']=='daily':
+                self.assertEqual(set(req),{'op','days'})
+                requests.append(req['days'])
+                return {str(day):records[str(day)] for day in req['days']}
+            sale = req['op']=='market'
+            return dict(status='已更新',board=dict(started=midnight,finished=midnight+100,
+                rows={name:dict(low=12000,count=2) if sale else 1}),
+                dailyVersions={d:r['version'] for d,r in records.items()},
+                references={self.key:dict(average=55500,referenceTime=midnight)})
+        with patch.object(self.m.relay,'_post',side_effect=serve):
+            self.m.remote_basic(lambda s:None,True)
+            self.assertEqual(sum(map(len,requests)),90)
+            self.assertTrue({today-1,today-7}.issubset(requests[0]))
+            self.assertTrue(all(len(r)<=7 for r in requests))
+            requests.clear()
+            self.m.remote_basic(lambda s:None,False)
+            self.assertEqual(requests,[])
+            price(89,16000)
+            self.m.remote_basic(lambda s:None,False)
+            self.assertEqual(requests,[[today-89]])
+        self.m.conn.close()
+        self.m = Market(db.BASE_DIR)
+        self.addCleanup(self.m.conn.close)
+        for page in ('watch','holdings'):
+            row = self.m.view(page)['rows'][0]
+            self.assertEqual((row['dailyChange'],row['weeklyChange']),(2000,-3000))
+        with patch('market.stamp', return_value=midnight+86400):
+            self.assertIsNone(self.m.view('watch')['rows'][0]['dailyChange'])
+            self.m.store({self.key:dict(quoted=midnight+86400,low=12000)})
+            self.assertEqual(self.m.view('holdings')['rows'][0]['dailyChange'],0)
+
+    def test_wbl_chart_uses_real_dates_and_keeps_gaps(self):
+        from daily_market import Archive, beijing_day
+        from unittest.mock import Mock
+        now = int(time.time())
+        day = beijing_day(now)
+        archive = Archive(self.m.folder,day)
+        for age,low in [(30,9999),(2,11000),(0,12000)]:
+            archive.record(dict(started=now-age*86400,rows={'金发·璨月蝶心':dict(low=low,count=3)}),day)
+        self.m.relay = Mock()
+        self.m.relay.call.side_effect = lambda op,days:archive.read(days,day)
+        self.m.sync_days(archive.versions(day),lambda msg:None)
+        self.m.store({self.key:dict(quoted=now+1,low=13000,count=4,average=10000)})
+        self.change('favorite',enabled=True)
+        detail = self.m.view('detail',self.key)['rows'][0]
+        series = detail['listingTrend']
+        self.assertEqual(len(series),30)
+        self.assertEqual([p['price'] for p in series if p['price']],[11000,13000])
+        self.assertIsNone(series[-2]['price'])
+        self.assertEqual(series[-1]['samples'],4)
+        self.assertEqual(series[-1]['day'],(date(1970,1,1)+timedelta(days=day)).isoformat())
+        self.assertNotIn('listingTrend',self.m.view('watch')['rows'][0])
+
+    def test_interrupted_history_resumes_and_rejects_damaged_prices(self):
+        from daily_market import beijing_day, encode_day
+        from relay import Relay
+        from json import loads
+        self.change('favorite',enabled=True)
+        self.m.relay = Relay()
+        now = int(time.time())
+        day = beijing_day(now)
+        name = '金发·璨月蝶心'
+        items = {}
+        for age in range(14):
+            rows = {name:[10000,1,now-age*86400]}
+            items[str(day-age)] = dict(rows=rows,version=encode_day(day-age,rows)[1])
+        calls = []
+        def response(body,timeout):
+            req = loads(body)
+            if req['op']=='daily':
+                calls.append(req['days'])
+                if len(calls)==2:
+                    raise OSError('离线')
+                return {str(d):items[str(d)] for d in req['days']}
+            return dict(status='已更新',board=dict(started=now,finished=now,
+                rows={name:dict(low=12000,count=1) if req['op']=='market' else 3}),
+                references={self.key:dict(average=11111,referenceTime=now)},
+                dailyVersions={d:r['version'] for d,r in items.items()})
+        with patch.object(self.m.relay,'_post',side_effect=response):
+            run = lambda:self.m.remote_basic(lambda s:None,False)
+            self.assertIn('历史行情',run()['noticeError'])
+            self.assertEqual(self.m.view('watch')['rows'][0]['weeklyChange'],2000)
+            self.assertEqual(run()['daysUpdated'],7)
+            self.assertEqual(calls[1],calls[2])
+            yesterday = items[str(day-1)]
+            yesterday['version'] = 'f'*64
+            yesterday['rows'][name][0] = 5000
+            self.assertIn('历史行情',run()['noticeError'])
+            self.assertEqual(self.m.view('watch')['rows'][0]['dailyChange'],2000)
+            self.assertEqual(self.m.view('activity')['historyDays'],14)
+
     def test_valuation_fifo_across_accounts_missing_quotes(self):
         self.buy(self.a,2,100,name='狐金')
         self.buy(self.a,1,150,name='狐金')
@@ -97,10 +209,24 @@ class MarketTests(LedgerCase):
         self.m.store({self.key:dict(low=18000,average=14500)})
         r = self.m.view('holdings')
         self.assertEqual(r['totals']['cost'],105000)
-        self.assertEqual(r['totals']['low'],dict(covered=3,cost=45000,value=54000))
-        self.assertEqual(r['totals']['average']['value'],43500)
+        self.assertEqual(r['totals']['low'],dict(covered=3,cost=45000,value=51300))
+        row = r['rows'][1]
+        self.assertEqual((row['unitCost'],row['netLow'],row['reference']),(15000,17100,14500))
+        self.assertEqual(row['low'] - row['cost'],6300)
+        self.assertEqual(self.m.view('detail',self.key)['rows'][0]['low'],18000)
         self.assertEqual(sorted(b['cost'] for b in r['rows'][1]['batches']),[10000,15000,20000])
         self.assertIsNone(r['rows'][0]['low'])
+
+    def test_tax_rounded_per_batch_not_per_unit(self):
+        self.buy(self.a,3,5,name='狐金')
+        self.buy(self.b,1,6,name='狐金')
+        self.m.store({self.key:dict(low=1010,average=950)})
+        data = self.m.view('holdings')
+        row = data['rows'][0]
+        self.assertEqual((row['unitCost'],row['netLow'],row['reference']),(525,959,950))
+        self.assertEqual((row['low'],row['average']),(3837,3800))
+        self.assertEqual(data['totals']['average'],dict(covered=4,cost=2100,value=3800))
+        self.assertEqual(data['totals']['low']['value'],3837)
 
     def test_crossing_and_persistent_history(self):
         self.change('favorite',enabled=True)

@@ -87,11 +87,21 @@ def valuations(groups, quotes):
         for group in groups:
             quote = quotes.get(group['key'], {})
             rate = quote.get(field)
+            if field == 'low':
+                group['unitCost'] = (group['cost'] + group['qty'] // 2) // group['qty']
+                group['netLow'] = None if rate is None else rate - (rate * 5 + 50) // 100
+                group['reference'] = quote.get('average')
             instant = quote.get('quoted' if field == 'low' else 'referenceTime')
             if rate is not None and instant:
                 times.append(instant)
             for row in [*group['batches'], group]:
                 row[field] = None if rate is None else row['qty'] * rate
+                if field == 'low' and rate is not None:
+                    # 与卖出相同，按每批总金额扣费到分，避免单价舍入误差随数量放大。
+                    if row is group:
+                        row[field] = sum(b[field] for b in group['batches'])
+                    else:
+                        row[field] -= (row[field] * 5 + 50) // 100
             if rate is not None:
                 value += group[field]
                 cost += group['cost']

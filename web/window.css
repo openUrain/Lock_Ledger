@@ -118,7 +118,7 @@ h1 { margin-right: auto; font-size: 19px; line-height: 28px; font-weight: 600; }
 #panel-inventory { padding: 0; flex-direction: row; }
 .inventory-sheet { flex: 1; padding-right: 16px; }
 .filters { margin-bottom: 10px; }
-#inv-search { width: min(260px, 38%); }
+.inv-query { width: min(260px, 38%); }
 .filters .select { min-width: 100px; max-width: 23%; }
 #btn-inv-import { margin-left: 8px; }
 
@@ -330,6 +330,26 @@ h1 { margin-right: auto; font-size: 19px; line-height: 28px; font-weight: 600; }
   main .table-wrap { min-height: 125px; }
   .toolbar .btn { padding-inline: 7px; font-size: 13px; }
   .filters .select { max-width: calc(50% - 4px); flex: 1 1 90px; }
-  #inv-search { width: 100%; }
+  .inv-query { width: 100%; }
   h1 { font-size: 17px; }
 }
+
+#privacy-toggle { height: 36px; min-height: 36px; }
+#btn-settings { margin-top: 3px; }
+#privacy-toggle[aria-pressed=true] { color: var(--nav-ink); background: var(--nav-selected); }
+#privacy-toggle svg > * { transform-origin: center; }
+.eye-closed, .private .eye-open { transform: scaleY(0); opacity: 0; }
+.private .eye-closed { transform: none; opacity: 1; }
+.account-label { display: inline-grid; vertical-align: bottom; max-width: 100%; grid-template-columns: minmax(0,1fr); }
+.account-label::before, .account-label::after, .account-label > span { grid-area: 1 / 1; }
+.account-label::before, .account-label::after { visibility: hidden; user-select: none; pointer-events: none; }
+.account-label::before { content: attr(data-original); }
+.account-label::after { content: "**********"; }
+#inv-account { width: 154px; }
+.tx-query { width: 220px; }
+.account-field { position: relative; min-width: 0; }
+.account-field input { width: 100%; }
+.account-field > span { display: none; }
+.private :is(#acc-id, .account-query):not(:placeholder-shown) { color: transparent; caret-color: transparent; }
+.private :is(#acc-id, .account-query)::selection { color: transparent; background: var(--selection); }
+.private :is(#acc-id, .account-query):not(:placeholder-shown) + span { display: block; position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--text); pointer-events: none; }

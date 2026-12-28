@@ -1,8 +1,9 @@
+import { accountText } from './privacy.js';
 import { $, esc, openModal, closeModal, toast } from './common.js';
 import { prepareArt, chosen, automatic, findArt, thumbnail, readScope, saveChoice } from './art.js';
 
 const perPage = 32;
-const scopeName = ([account, server]) => (account || '未关联账号') + ' · ' + (server || '未指定区服');
+const scopeName = ([account, server]) => accountText(account) + ' · ' + (server || '未指定区服');
 const arrow = '<svg class="art-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>';
 const tick = '<svg class="art-check" viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10 4 4 8-8"/></svg>';
 

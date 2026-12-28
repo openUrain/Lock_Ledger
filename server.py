@@ -8,10 +8,12 @@ import sqlite3
 import sys
 import threading
 import webbrowser
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as LocalServer
 from urllib.parse import urlparse, parse_qs
 
 import db
+import account_defaults
 import item_art
 import insights
 import market
@@ -61,6 +63,33 @@ def send_csv(handler, filename, header, rows):
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
     handler.wfile.write(body)
+
+
+_layout_lock = threading.Lock()
+
+
+def table_preferences(update=None):
+    # 桌面程序每次使用随机端口。偏好跟随账本目录，独立于浏览器缓存与交易数据。
+    path = Path(db.BASE_DIR) / 'table-preferences.json'
+    with _layout_lock:
+        try:
+            prefs = json.loads(path.read_text('utf8'))
+        except (FileNotFoundError, ValueError):
+            prefs = {}
+        if not isinstance(prefs, dict):
+            prefs = {}
+        if update is not None:
+            name, order = update['table'], update['columns']
+            if (not isinstance(name, str) or not name.endswith('-table') or len(name) > 48
+                    or not isinstance(order, list) or not 2 <= len(order) <= 64
+                    or any(not isinstance(col, str) or not 0 < len(col) <= 100 for col in order)
+                    or len(set(order)) != len(order)):
+                raise ValueError('列顺序无效')
+            prefs[name] = order
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(prefs, ensure_ascii=False), 'utf8')
+            tmp.replace(path)
+        return prefs
 
 
 class ThreadingHTTPServer(LocalServer):
@@ -126,8 +155,9 @@ class Handler(BaseHTTPRequestHandler):
             start = b'<body class="light" data-start-theme="light">' if host.light else b'<body data-start-theme="dark">'
             body = body.replace(b"<body>", start, 1)
         if path == "/settings.html" and getattr(self.server, "preview", False):
-            body = body.replace("版本 1.3.2</p>".encode(), "版本 1.3.2 · 预览</p>".encode())
+            body = body.replace("版本 1.3.7</p>".encode(), "版本 1.3.7 · 默认区服预览</p>".encode())
         if path == "/index.html" and getattr(self.server, "preview", False):
+            body = body.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-preview-tab="accounts">', 1)
             body = body.replace("<title>Lock账本</title>".encode(), "<title>Lock账本 · 功能预览</title>".encode())
             body = body.replace('class="title">Lock账本'.encode(), 'class="title">Lock账本 · 示例'.encode())
         self.send_response(200)
@@ -142,6 +172,9 @@ class Handler(BaseHTTPRequestHandler):
         method = self.command
         parts = [p for p in path.split("/") if p]
 
+        if path == "/api/table-preferences" and method in ("GET", "POST"):
+            send_json(self, table_preferences(self._read_body() if method == "POST" else None))
+            return
         if method == "GET" and path == "/api/earnings":
             size = int(qs["size"][0]) if "size" in qs else None
             send_json(self, insights.earnings(qs.get("period", ["day"])[0], qs.get("anchor", [None])[0], size))
@@ -179,12 +212,18 @@ class Handler(BaseHTTPRequestHandler):
             send_json(self, {"ok": True})
             return
 
+        if method == "POST" and path == "/api/account-default":
+            account_defaults.choose(self._read_body())
+            send_json(self, {"ok": True})
+            return
+
         # GET /api/meta
         if method == "GET" and path == "/api/meta":
             accounts = [{"id": a["id"], "account_id": a["account_id"],
                          "zone": a["zone"], "server": a["server"],
                          "role": a["role"], "remark": a["remark"]}
                         for a in db.list_accounts()]
+            account_defaults.annotate(accounts)
             if qs.get('view') == ['accounts']:
                 send_json(self, {'zones': db.ZONES, 'accounts': accounts})
                 return

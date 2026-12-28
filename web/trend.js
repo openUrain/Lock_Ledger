@@ -1,3 +1,4 @@
+import { bindSwitch } from './switch.js';
 import { esc, fmt } from './common.js';
 
 const money = p => '¥' + fmt(p / 100);
@@ -13,13 +14,35 @@ export function positionPopover(panel, bounds, x, y) {
   panel.style.top = clamp(y - h / 2, 2, bounds.height - h - 2) + 'px';
 }
 
-export function drawTrend(container, points, previous) {
-  if (!container) return;
+let provider = 'listing';
+
+export function drawTrend(section, quote, previous) {
+  if (!section) return;
+  section.innerHTML = `<div class="history-head"><h3>近 30 日价格走势</h3><div class="legends"></div>
+    <div class="chart-switch compact" role="group" aria-label="走势来源">
+      <button type="button" data-feed="listing" aria-pressed="${provider==='listing'}">万宝楼</button>
+      <button type="button" data-feed="reference" aria-pressed="${provider==='reference'}">爱剑三</button>
+    </div></div><div class="plot-area"></div>`;
+  const area = section.querySelector('.plot-area');
+  const draw = position => {
+    const listing = provider === 'listing';
+    plot(area, section.querySelector('.legends'), listing ? quote.listingTrend : quote.trend, listing, position);
+  };
+  bindSwitch(section.querySelector('.chart-switch'), button => {
+    if (button.dataset.feed === provider) return;
+    provider = button.dataset.feed;
+    draw(null);
+  });
+  draw(previous);
+}
+
+function plot(container, legends, points, listing, previous) {
+  const label = listing ? '在售最低' : '参考均价';
   const days = (points || []).slice(-30);
   const values = days.flatMap(p => Number.isFinite(p.price) ? [p.price] : []);
+  legends.innerHTML = '<span class="history-legend">' + (listing ? '万宝楼在售最低' : '爱剑三日均价') + '</span>';
   if (!values.length) {
-    container.innerHTML = '<div class="history-head"><h3>近 30 日价格走势</h3>' +
-      '<span class="fineprint">暂无可用的每日参考价</span></div>';
+    container.innerHTML = '<div class="history-empty fineprint">暂无可用的' + (listing ? '万宝楼在售记录' : '爱剑三每日参考价') + '</div>';
     return;
   }
   const n = days.length;
@@ -33,7 +56,7 @@ export function drawTrend(container, points, previous) {
   const dot = (cx,cy,r,cls) => '<circle cx="'+cx+'" cy="'+cy+'" r="'+r+'" class="'+cls+'"/>';
   const first=days.findIndex(valid);
   const empty = first >= 8 ? '<text x="'+((left+x(first))/2)+'" y="'+((top+bottom)/2-12)+
-    '" text-anchor="middle">此前暂无参考记录</text>' : '';
+    '" text-anchor="middle">此前暂无记录</text>' : '';
   const axes = Array.from({length:5},(_,i)=>{
     const value = ceiling-(ceiling-floor)*i/4;
     const v = y(value);
@@ -45,23 +68,23 @@ export function drawTrend(container, points, previous) {
   let lines='', dots='';
   days.forEach((p,i)=>{
     if (!valid(p)) return;
+    const real = listing || p.samples;
     if (i && valid(days[i-1])) {
-      lines += '<path class="price-line'+(p.samples?'':' carried')+'" d="M'+x(i-1)+' '+y(days[i-1].price)+
+      lines += '<path class="price-line'+(real?'':' carried')+'" d="M'+x(i-1)+' '+y(days[i-1].price)+
         'L'+x(i)+' '+y(p.price)+'"/>';
     }
-    dots += dot(x(i),y(p.price),p.samples?2.6:2.2,p.samples?'price-dot':'price-dot carried');
+    dots += dot(x(i),y(p.price),real?2.6:2.2,real?'price-dot':'price-dot carried');
   });
-  const carried = days.some(p=>valid(p)&&!p.samples);
-  container.innerHTML = '<div class="history-head"><h3>近 30 日价格走势</h3>' +
-    '<span class="history-legend">爱剑三日均价</span>' +
-    (carried?'<span class="history-legend carried">沿用上次</span>':'') +
-    '</div><div class="history-canvas">' +
+  if (!listing && days.some(p=>valid(p)&&!p.samples)) {
+    legends.innerHTML += '<span class="history-legend carried">沿用上次</span>';
+  }
+  container.innerHTML = '<div class="history-canvas">' +
     '<svg viewBox="0 0 '+width+' '+height+'" class="history-plot" tabindex="0" role="slider" ' +
-    'aria-label="每日参考均价，按左右方向键查看" aria-valuemin="1" aria-valuemax="'+n+'">' +
+    'aria-label="每日'+label+'，按左右方向键查看" aria-valuemin="1" aria-valuemax="'+n+'">' +
     axes+dates+empty+lines+dots+'<g class="price-selection" visibility="hidden">' +
     '<path class="price-guide"/>'+dot(0,0,4.6,'price-focus')+'</g></svg>' +
     '<output class="chart-popover price-popover" hidden><time></time>' +
-    '<span>参考均价</span><strong></strong><span>样本数</span><b></b><small hidden></small></output></div>';
+    '<span>'+label+'</span><strong></strong><span>'+(listing?'在售数量':'样本数')+'</span><b></b><small hidden></small></output></div>';
 
   const svg=container.querySelector('svg');
   const selection=svg.querySelector('.price-selection');
@@ -79,9 +102,9 @@ export function drawTrend(container, points, previous) {
     const p=days[index];
     date.textContent=p.day.replaceAll('-','/');
     value.textContent=valid(p)?money(p.price):'—';
-    samples.textContent=p.samples+' 条';
-    note.hidden=!!p.samples;
-    note.textContent=p.samples?'':valid(p)?'沿用 '+shortDate(p.sourceDay)+' 的均价':'此前暂无有效价格';
+    samples.textContent=p.samples == null ? '—' : p.samples+(listing?' 件':' 条');
+    note.hidden=listing ? valid(p) : !!p.samples;
+    note.textContent=note.hidden?'':valid(p)?'沿用 '+shortDate(p.sourceDay)+' 的均价':'当日暂无有效价格';
     svg.setAttribute('aria-valuenow',index+1);
     svg.setAttribute('aria-valuetext',[date.textContent,value.textContent,samples.textContent,note.textContent].join(' '));
     const horizontal=valid(p)?'M'+left+' '+y(p.price)+'H'+right:'';

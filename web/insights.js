@@ -1,3 +1,7 @@
+import { accountLabel } from './privacy.js';
+import { ranked, bindRanking, rankKey } from './ranking.js';
+import { arrangeColumns } from './columns.js';
+import { bindSwitch } from './switch.js';
 import { $, api, esc, fmt, fmtUnit, fmtProfit, openModal, showEmpty, toast } from './common.js';
 import { drawTrend } from './trend.js';
 import { profitClass } from './appearance.js';
@@ -12,7 +16,7 @@ const money = v => v == null ? '—' : '¥' + fmt(v / 100);
 const timeLabel = t => t ? new Date(t * 1000).toLocaleString('zh-CN', {hour12:false}) : '尚未更新';
 const get = (page, key) => api('/api/market/' + page + (key ? '?key=' + encodeURIComponent(key) : ''));
 const change = data => api('/api/market', 'POST', data);
-const condition = r => (r.field === 'low' ? '最低挂牌价' : '爱剑三 30 日参考均价') +
+const condition = r => (r.field === 'low' ? '在售最低' : '参考均价') +
   (r.compare === 'lt' ? '低于' : '高于') + money(r.threshold);
 const report = e => toast(e.message, true);
 const action = (name, fn) => $(name).addEventListener('click', () => fn().catch(report));
@@ -22,6 +26,27 @@ const noticeLabel = row => row.noticeCount == null ? '暂无公示数据' :
   row.noticeSource + '　' + timeLabel(row.noticeTime);
 const lists = {};
 let holdings = [];
+let totals;
+let source = 'low';
+const sourceLabel = () => source === 'low' ? '万宝楼' : '爱剑三';
+
+let unit = 'price';
+
+function metric(row, field) {
+  if (field === 'profit') return row[source] == null ? null : row[source] - row.cost;
+  if (unit === 'price' || row[field] == null) return row[field];
+  const base = row[field+'Base'];
+  return base > 0 ? row[field] * 100 / base : null;
+}
+
+function movement(row, field) {
+  const value = metric(row,field);
+  if (value == null) return '<span class="fineprint" title="当日或对比日缺少万宝楼在售报价">—</span>';
+  const sign = value > 0 ? '+' : value < 0 ? '-' : '';
+  const text = unit === 'price' ? money(Math.abs(value)) : fmt(Math.abs(value)) + '%';
+  return '<span class="' + profitClass(value) + '">' + sign + text + '</span>';
+}
+
 let detailKey;
 let sequence = 0;
 let detailSequence = 0;
@@ -52,10 +77,13 @@ function product(row) {
 
 function drawTable(id, rows, render, empty, key = '') {
   const body = $(id + '-table').tBodies[0];
-  paginate(id + '-table', rows, slice => {
+  const tableId = id + '-table';
+  const rank = rankKey(tableId);
+  const mode = rank.startsWith('profit:') ? source : rank ? unit : '';
+  paginate(tableId, ranked(tableId,rows,metric), slice => {
     body.innerHTML = slice.map(render).join('');
     if (!slice.length) showEmpty(body, empty);
-  }, {key});
+  }, {key:JSON.stringify([key,rank,mode])});
 }
 
 function drawList(page) {
@@ -64,13 +92,13 @@ function drawList(page) {
   const filtered = query ? rows.filter(row => [row.name, ...row.aliases].some(s => normalize(s).includes(query))) : rows;
   const quoted = filtered.filter(row => row.low != null).length;
   const watch = page === 'watch';
-  $(page + '-note').textContent = filtered.length.toLocaleString() + ' 种外观　' + quoted.toLocaleString() + ' 种有挂牌价';
+  $(page + '-note').textContent = filtered.length.toLocaleString() + ' 种外观　' + quoted.toLocaleString() + ' 种在售';
   drawTable(page, filtered, row => {
     const tag = esc(kinds[row.kind] || row.kind);
     const conditions = row.rules.filter(r => r.enabled);
     const summary = conditions.length ? conditions.length + ' 条启用' : (row.rules.length ? '已关闭' : '未设置');
     const tail = watch ?
-      '<td class="num">' + money(row.average) + '</td><td class="num">' +
+      numeric([money(row.average), movement(row,'dailyChange'), movement(row,'weeklyChange')]) + '<td class="num">' +
         button(summary,'data-detail="' + esc(row.key) + '"') + '</td>' :
       '<td class="num" title="' + esc(noticeLabel(row)) + '">' + (row.noticeCount ?? '—') + '</td>' +
       '<td class="num">' + (row.count ?? '—') + '</td><td class="num fineprint" title="' +
@@ -92,26 +120,29 @@ async function loadList(page) {
   jobLabels(status);
 }
 
-function summary(label, data, qty) {
-  return '<div><span>' + label + '</span><strong>' + money(data.value) + '</strong>' +
-    '<small>浮动盈亏　' + gain(data.value, data.cost) + '　覆盖 ' + data.covered + ' / ' + qty + ' 件</small></div>';
-}
-
 async function loadHoldings() {
   const id = ++sequence;
-  const { totals, rows } = await get('holdings');
+  const data = await get('holdings');
   if (id !== sequence || active() !== 'holdings') return;
-  holdings = rows;
+  holdings = data.rows;
+  totals = data.totals;
   const stamps = [totals.lowOldest, totals.averageOldest].filter(Boolean);
   $('hold-freshness').textContent = stamps.length ? '最早报价　' + timeLabel(Math.min(...stamps)) : '';
-  $('hold-totals').innerHTML = '<div><span>全部持仓成本</span><strong>' + money(totals.cost) +
-    '</strong><small>' + rows.length + ' 种外观　' + totals.qty + ' 件</small></div>' +
-    summary('最低挂牌价估值', totals.low, totals.qty) + summary('爱剑三 30 日参考均价估值', totals.average, totals.qty);
-  drawTable('holdings', rows, g => '<tr data-batch="' + holdings.indexOf(g) + '"><td>' +
+  drawHoldings();
+}
+
+function drawHoldings() {
+  const priced = totals[source];
+  $('hold-totals').innerHTML = '<div><span>持仓数量</span><strong>' + totals.qty +
+    ' 件</strong><small>' + holdings.length + ' 种外观</small></div><div><span>持仓成本</span><strong>' +
+    money(totals.cost) + '</strong><small>全部区服和账号</small></div><div><span>总盈亏 · ' + sourceLabel() +
+    '</span><strong>' + gain(priced.value, priced.cost) + '</strong><small>覆盖 ' + priced.covered +
+    ' / ' + totals.qty + ' 件</small></div>';
+  drawTable('holdings', holdings, g => '<tr data-batch="' + holdings.indexOf(g) + '"><td>' +
     button('<span class="art-label">' + thumbnail(g) + esc(g.name) + '</span>', 'data-batch="' +
       holdings.indexOf(g) + '"', 'product') + '<small class="kind">' + g.batches.length + ' 批 ›</small></td>' +
-    numeric([g.qty, money(g.cost), money(g.low), gain(g.low,g.cost), money(g.average), gain(g.average,g.cost)]) +
-    '</tr>', '暂无持仓，在库存管理中记录买入后即可查看');
+    numeric([g.qty, money(g.unitCost), money(g.netLow), money(g.reference), movement(g,'dailyChange'),
+      movement(g,'weeklyChange'), gain(g[source],g.cost)]) + '</tr>', '暂无持仓，在库存管理中记录买入后即可查看');
 }
 
 const numeric = values => values.map(v => '<td class="num">' + v + '</td>').join('');
@@ -123,15 +154,17 @@ function showBatches(group) {
   $('detail-heading').textContent = group.name + ' · 持仓批次';
   $('market-body').innerHTML = '<div class="toolbar"><h3>持有 ' + group.qty + ' 件　成本 ' + money(group.cost) +
     '</h3>' + (group.key ? button('查看行情', 'data-detail="' + esc(group.key) + '"','btn') :
-      '<span class="fineprint">未唯一匹配外观，暂缺估值</span>') +
-    '</div><div class="table-wrap"><table class="table"><thead><tr><th>买入日期 / 区服账号</th>' +
+      '<span class="fineprint">未唯一匹配外观，暂无报价</span>') +
+    '</div><div class="table-wrap"><table class="table" id="hold-batches-table"><thead><tr><th>买入日期 / 区服账号</th>' +
     '<th class="num">剩余 / 买入</th><th class="num">买入单价</th><th class="num">剩余成本</th>' +
-    '<th class="num">挂牌估值 / 盈亏</th><th class="num">参考估值 / 盈亏</th></tr></thead><tbody>' +
-    group.batches.map(b => '<tr><td>' + esc(b.buy_date || '未登记日期') + '　#' + b.id + '<br><small>' +
-      esc(b.server) + ' · ' + esc(b.acc || '未关联账号') + '</small></td>' +
+    '<th class="num" data-column="profit" data-order="profit">总盈亏 · ' + sourceLabel() + '</th></tr></thead><tbody>' +
+    ranked('hold-batches-table',group.batches,metric).map(b => '<tr><td>' + esc(b.buy_date || '未登记日期') + '　#' + b.id + '<br><small>' +
+      esc(b.server) + ' · ' + accountLabel(b.acc) + '</small></td>' +
       numeric([b.qty + ' / ' + b.original, fmtUnit(b.price), money(b.cost),
-        ...[b.low,b.average].map(v => money(v) + '<br>' + gain(v,b.cost))]) + '</tr>').join('') +
+        gain(b[source],b.cost)]) + '</tr>').join('') +
     '</tbody></table></div>';
+  bindRanking('hold-batches-table', () => showBatches(group));
+  arrangeColumns($('hold-batches-table'));
   openModal('market-dialog');
 }
 
@@ -146,11 +179,13 @@ async function loadEvents() {
 
 function jobLabels(status) {
   const basic = status.jobs.basic;
+  const history = '近 90 天已缓存 ' + status.historyDays + ' 天';
+  $('history-state').textContent = history + (basic.progress || issue(basic) ? '　' + (basic.progress || issue(basic)) : '');
   $('market-refresh').disabled = !!basic.progress;
   $('market-refresh').textContent = basic.progress ? '正在刷新' : '刷新全部行情';
   document.querySelectorAll('.progress-note').forEach(node => {
     const cached = JSON.parse(basic.info || '{}');
-    node.textContent = (basic.progress || issue(basic)) + '　爱剑三在售快照　' + timeLabel(cached.marketTime || basic.success);
+    node.textContent = (basic.progress || issue(basic) || history) + '　万宝楼在售快照　' + timeLabel(cached.marketTime || basic.success);
     node.title = cached.publicityTime ? '公示快照　' + timeLabel(cached.publicityTime) : '';
   });
 }
@@ -176,9 +211,9 @@ async function renderDetail() {
   $('market-body').innerHTML = '<div class="toolbar">' + thumbnail(r) + favorite(r) +
     '<span class="fineprint">' + esc(job.progress || issue(job)) + '</span>' +
     button('刷新当前外观','id="detail-refresh"' + (job.progress ? ' disabled' : ''),'btn') +
-    '</div><dl class="quote-grid">' + info('最低挂牌价',money(r.low)) +
+    '</div><dl class="quote-grid">' + info('在售最低',money(r.low)) +
     info('公示数量',r.noticeCount ?? '—') + info('在售数量',r.count ?? '—') +
-    info('爱剑三 30 日参考均价',money(r.average)) + info('参考最高价',money(r.high)) + info('参考最低价',money(r.bottom)) +
+    info('参考均价',money(r.average)) + info('参考最高价',money(r.high)) + info('参考最低价',money(r.bottom)) +
     '</dl><div class="fineprint">公示　' + esc(noticeLabel(r)) + '　　在售　' +
     esc(r.provider || '挂牌') + '　' + timeLabel(r.quoted) +
     '<br>爱剑三 W 类记录' + (r.referenceName && r.referenceName !== r.name ? '「' + esc(r.referenceName) + '」' : '') +
@@ -188,7 +223,7 @@ async function renderDetail() {
     '<h3>在售明细 <small>万宝楼　' + timeLabel(r.listingTime) + '</small></h3>' +
     (prices ? '<ul class="prices">' + prices + '</ul>' :
       '<p class="fineprint">' + (r.listingTime ? '暂无在售挂牌' : '尚无明细') + '</p>');
-  drawTrend($('market-body').querySelector('.price-history'),r.trend,position);
+  drawTrend($('market-body').querySelector('.price-history'),r,position);
   renderRules(r);
 }
 
@@ -248,7 +283,7 @@ async function check() {
       lastEvent = status.latest;
     }
     if (old && old.version !== status.version) await refreshArt();
-    if (old && old.revision !== status.revision) {
+    if (old && (old.revision !== status.revision || old.marketDay !== status.marketDay)) {
       const page = active();
       if (['watch','market','holdings','events'].includes(page)) await pages[page]();
       if (currentBatch && $('market-dialog').open) {
@@ -276,6 +311,22 @@ export const pages = {
 
 export function bindInsights() {
   bindPeriods();
+  bindRanking('watch-table', () => drawList('watch'));
+  bindRanking('holdings-table', drawHoldings);
+  for (const control of document.querySelectorAll('.movement-switch')) {
+    bindSwitch(control, button => {
+      unit = button.dataset.unit;
+      for (const option of document.querySelectorAll('[data-unit]')) {
+        option.setAttribute('aria-pressed',option.dataset.unit === unit);
+      }
+      if (active() === 'watch') drawList('watch');
+      if (active() === 'holdings') drawHoldings();
+    });
+  }
+  bindSwitch($('profit-switch'), button => {
+    source = button.dataset.source;
+    if (totals) drawHoldings();
+  });
   for (const name of ['market','watch']) $(name + '-query').oninput = () => drawList(name);
   action('market-refresh', () => refresh('basic'));
   action('mark-seen', () => edit({action:'seen',id:displayedEvents}));

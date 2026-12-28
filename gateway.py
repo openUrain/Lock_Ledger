@@ -1,5 +1,6 @@
 """只读 WSGI 边界。与本机维护协议共享一个 Collector，不开放维护指令。"""
 from collections import OrderedDict
+from daily_market import check_days
 from http import HTTPStatus
 import json
 import logging
@@ -19,6 +20,9 @@ def validate(req, collector):
         allowed.add('incremental')
         if type(req.get('incremental', False)) is not bool:
             raise ValueError
+    elif op == 'daily':
+        allowed = {'op','days'}
+        check_days(req.get('days'))
     elif op == 'icon':
         allowed = {'op', 'number'}
         n = req.get('number')
@@ -112,6 +116,8 @@ class Gateway:
 
     def query(self, req, op):
         c = self.c
+        if op == 'daily':
+            return c.archive.read(req['days'],c.market_day())
         if op in ('catalog', 'publicity', 'market'):
             # 手动操作只能重新读取共享快照，绝不唤醒全站采集。
             board = c.boards.get(op)
@@ -123,6 +129,7 @@ class Gateway:
             if op == 'market':
                 with c.guard:
                     data['references'] = c.references.copy()
+                data['dailyVersions'] = c.archive.versions(c.market_day())
             return data
         if op == 'icon':
             n = req['number']
@@ -193,7 +200,7 @@ class Gateway:
                 return send(400)
             req = json.loads(env['wsgi.input'].read(size).decode('utf8'), object_pairs_hook=unique_fields)
             op = validate(req, self.c)
-            if not self.budget.accept(client, 3 if op in ('market','catalog','detail') else 1):
+            if not self.budget.accept(client, 3 if op in ('market','catalog','detail','daily') else 1):
                 return send(429)
             if op in ('market','catalog','publicity'):
                 cache_key = (op,req.get('incremental',False))

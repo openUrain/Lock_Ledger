@@ -76,3 +76,31 @@ class SharedApiTests(TestCase):
             self.assertTrue(self.c.current_history({'referenceTime':86400*3}))
         with patch('collector.now',return_value=86400*4-8*3600+600):
             self.assertFalse(self.c.current_history({'referenceTime':86400*3}))
+
+    def test_market_daily_archive_survives_restart_and_expires(self):
+        day = 25000
+        def collect(offset, rows):
+            with patch('collector.now',return_value=day*86400-28800+offset), patch.object(
+                    self.c.feed,'market',return_value=rows):
+                self.c.collect('market')
+        collect(-90*86400,{'过期':dict(low=100,count=1)})
+        collect(-89*86400,{'保留':dict(low=200,count=2)})
+        collect(-1,{'甲':dict(low=1300,count=3),'乙':dict(low=800,count=2)})
+        collect(0,{'甲':dict(low=1400,count=4),'乙':dict(low=900,count=1)})
+        collect(1800,{'甲':dict(low=1650,count=5)})
+        collect(900,{'甲':dict(low=500,count=9)})
+        with patch('collector.now',return_value=day*86400):
+            self.api = Gateway(Collector(self.c.state),workers=0)
+            meta = self.query(dict(op='market'))[1]['data']['dailyVersions']
+            self.assertEqual(set(meta), {str(day-89),str(day-1),str(day)})
+            status, reply = self.query(dict(op='daily',days=[day,day-1]))
+            self.assertEqual(status,200)
+            today = reply['data'][str(day)]
+            self.assertEqual(today['version'],meta[str(day)])
+            self.assertEqual(today['rows']['甲'],[1650,5,day*86400-28800+1800])
+            self.assertEqual(today['rows']['乙'],[900,1,day*86400-28800])
+            self.assertEqual(reply['data'][str(day-1)]['rows']['乙'][0],800)
+            for days in ([],[True],[day]*2,list(range(10)),[day+1],[day-90]):
+                self.assertEqual(self.query(dict(op='daily',days=days))[0],400)
+            self.assertEqual(self.query(dict(op='daily',days=[day],account='x'))[0],400)
+            self.assertEqual(self.api.tasks.qsize(),0)

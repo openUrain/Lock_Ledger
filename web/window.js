@@ -1,3 +1,5 @@
+import { defaultsSaved } from './accounts.js';
+import { columnsSaved } from './columns.js';
 import { $, toast, loadSettings, closeModal } from './common.js';
 import { applyDisplay } from './appearance.js';
 
@@ -78,7 +80,7 @@ const WindowControls = (() => {
     $('win-min').addEventListener('click', () => action('minimize'));
     $('win-max').addEventListener('click', () => action('maximize'));
     $('win-close').addEventListener('click', async () => {
-      await writing;
+      await Promise.all([writing, columnsSaved(), defaultsSaved()]);
       action('close');
     });
     $('close-tray').addEventListener('click', () => chooseClose('tray'));

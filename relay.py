@@ -11,6 +11,7 @@ import threading
 import time
 
 from sources import Unavailable
+from daily_market import check_days
 
 HOST = 'lock-api.openurain.com'
 MAX_BYTES = 6_000_000
@@ -18,7 +19,7 @@ PUBLIC_ID = re.compile(r'(?:[a-z]{2,24}_[0-9]{1,18}|listed_[0-9a-f]{24})')
 
 
 def request_body(op, params):
-    fields = {'market':{'manual'}, 'publicity':{'manual'}, 'catalog':{'manual','incremental'},
+    fields = {'daily':{'days'}, 'market':{'manual'}, 'publicity':{'manual'}, 'catalog':{'manual','incremental'},
               'focus':{'manual','keys'}, 'history':{'manual','keys'}, 'detail':{'manual','keys'},
               'icon':{'number'}}
     if op not in fields or params.keys() - fields[op]:
@@ -26,6 +27,8 @@ def request_body(op, params):
     for flag in ('manual','incremental'):
         if type(params.get(flag, False)) is not bool:
             raise ValueError('请求参数无效')
+    if op == 'daily':
+        check_days(params.get('days'))
     if 'keys' in fields[op]:
         keys = params.get('keys')
         if (type(keys) is not list or not 1 <= len(keys) <= (8 if op=='focus' else 1)
@@ -62,7 +65,7 @@ class Relay:
             self.connections.add(conn)
         try:
             conn.request('POST','/api/v1/query',body,{'Content-Type':'application/json',
-                         'Accept-Encoding':'gzip','User-Agent':'LockLedger/1.3.2'})
+                         'Accept-Encoding':'gzip','User-Agent':'LockLedger/1.3.7'})
             response = conn.getresponse()
             if response.status in (429,503):
                 return None

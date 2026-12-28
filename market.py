@@ -1,6 +1,7 @@
 """行情独立存储。网络在后台线程运行，提交缓存和触发预警共用事务。"""
 from collections import defaultdict
 from contextlib import closing
+from datetime import date, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,8 @@ import time
 from public_catalog import build_index, normalize
 
 import db
+import daily_market
+from daily_market import beijing_day
 import insights
 import item_art
 from sources import PublicFeed, Unavailable, cents
@@ -52,7 +55,7 @@ class Market:
         self.conn = conn = sqlite3.connect(self.folder / 'market.sqlite', check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA foreign_keys=ON')
-        conn.executescript(SCHEMA)
+        conn.executescript(SCHEMA + daily_market.SCHEMA)
         self.seed = {x['key']: x for x in json.loads((ROOT / 'seed.json').read_text('utf8'))}
         items = self.seed.copy()
         items.update({k: json.loads(payload) for k, payload in conn.execute('SELECT * FROM items')})
@@ -90,7 +93,9 @@ class Market:
                 row = self.conn.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()
                 jobs[job] = dict(dict(row) if row else {}, progress=self.running.get(job))
             unread = self.conn.execute('SELECT COUNT(*),MAX(id) FROM events WHERE seen=0').fetchone()
-            return dict(jobs=jobs, version=self.version, count=len(self.items), iconCount=self.icon_count, revision=self.rev,
+            today = beijing_day(stamp())
+            return dict(jobs=jobs, version=self.version, count=len(self.items), iconCount=self.icon_count,
+                        revision=self.rev, marketDay=today, historyDays=len(daily_market.versions(self.conn,today)),
                         unread=unread[0], latest=unread[1], busy=bool(self.running))
 
     def watch_keys(self):
@@ -98,6 +103,70 @@ class Market:
 
     def quotes(self):
         return {k:json.loads(v) for k,v in self.conn.execute('SELECT * FROM quotes')}
+
+    def add_changes(self, rows, quotes):
+        today = beijing_day(stamp())
+        history = {day:json.loads(raw) for day,raw in self.conn.execute(
+            'SELECT day,payload FROM market_days WHERE day IN (?,?)',(today-1,today-7))}
+        for row in rows:
+            key = row['key']
+            quote = quotes.get(key, {})
+            current = quote.get('low') if beijing_day(quote.get('quoted') or 0) == today else None
+            product = self.products.get(key)
+            for field,days in (('dailyChange',1),('weeklyChange',7)):
+                values = history.get(today-days,{})
+                entry = product and values.get(product['referenceName'],values.get(product['name']))
+                # 两页均按万宝楼税前在售单价计算价差，单位为分。
+                row[field] = current - entry[0] if current is not None and entry else None
+                row[field+'Base'] = entry[0] if entry else None
+
+    def listing_trend(self, product, quote):
+        """仅详情读取本地在售日报，沿用在售快照的名称优先级。"""
+        today = beijing_day(stamp())
+        ref, name = product.get('referenceName',product['name']), product['name']
+        records = {}
+        for day,label,raw in self.conn.execute("""
+            SELECT d.day, j.key, j.value FROM market_days d, json_each(d.payload) j
+            WHERE d.day BETWEEN ? AND ? AND j.key IN (?,?)
+        """,(today-29,today,ref,name)):
+            if label == ref or day not in records:
+                records[day] = json.loads(raw)
+        ts = quote.get('quoted') or 0
+        if quote.get('low') and beijing_day(ts)==today and ts >= records.get(today,(0,0,0))[2]:
+            records[today] = (quote['low'],quote.get('count'),ts)
+        points = []
+        for day in range(today-29,today+1):
+            price,count,_ = records.get(day,(None,None,None))
+            points.append(dict(day=(date(1970,1,1)+timedelta(days=day)).isoformat(),
+                               price=price,samples=count))
+        return points
+
+    def sync_days(self, manifest, progress):
+        """按服务器目录增量补齐全市场缓存，每批独立提交，失败后从缺口续传。"""
+        today = beijing_day(stamp())
+        if not isinstance(manifest,dict) or len(manifest)>daily_market.WINDOW:
+            raise ValueError('无效历史目录')
+        with self.lock, self.conn as conn:
+            daily_market.save(conn,[],today)
+            cache = daily_market.versions(conn,today)
+        missing = [int(day) for day,v in manifest.items() if cache.get(day)!=v
+                   and today-daily_market.WINDOW < int(day) <= today]
+        missing.sort(key=lambda day:(today-day not in (1,7),-day))
+        for offset in range(0,len(missing),daily_market.PAGE):
+            batch = missing[offset:offset+daily_market.PAGE]
+            progress(f'同步万宝楼历史行情 {offset+1} / {len(missing)} 天')
+            data = self.relay.call('daily',days=batch)
+            records = []
+            for day in batch:
+                item = data[str(day)]
+                record = daily_market.encode_day(day,item['rows'])
+                if record[1]!=item['version'] or record[1]!=manifest[str(day)]:
+                    raise ValueError('历史行情版本变化，稍后重试')
+                records.append(record)
+            with self.lock, self.conn as conn:
+                daily_market.save(conn,records,today)
+                self.rev += 1
+        return len(missing)
 
     def view(self, page, key=None):
         with self.lock:
@@ -109,7 +178,9 @@ class Market:
                 return [dict(r) for r in self.conn.execute('SELECT * FROM events ORDER BY id DESC')]
             quotes = self.quotes()
             if page == 'holdings':
-                return insights.valuations(insights.positions(self.resolve), quotes)
+                groups = insights.positions(self.resolve)
+                self.add_changes(groups, quotes)
+                return insights.valuations(groups, quotes)
             watches = self.watch_keys()
             rules = defaultdict(list)
             for rule in self.conn.execute('SELECT * FROM rules ORDER BY id'):
@@ -130,7 +201,11 @@ class Market:
                     q.pop('prices', None)
                     q.pop('trend', None)
                 item = self.products.get(k, self.items[k])
+                if page == 'detail':
+                    q['listingTrend'] = self.listing_trend(item,q)
                 rows.append(dict(item, **q, watched=k in watched, rules=rules[k]))
+            if page == 'watch':
+                self.add_changes(rows, quotes)
             return dict(rows=rows, status=self.status(key))
 
     def change(self, data):
@@ -344,6 +419,12 @@ class Market:
                 if group == 'market':
                     references = data.get('references',{})
                     self.store({k:q for k,q in references.items() if k in self.products and q.get('referenceTime')})
+                    if 'dailyVersions' in data:
+                        try:
+                            result['daysUpdated'] = self.sync_days(data['dailyVersions'],progress)
+                            result['daysAvailable'] = len(data['dailyVersions'])
+                        except (Unavailable,OSError,ValueError,TypeError,KeyError,sqlite3.Error):
+                            failures.append('万宝楼历史行情')
                 result[group+'Time'] = board['finished']
                 result[group+'Status'] = data['status']
                 if '失败' in data['status']:

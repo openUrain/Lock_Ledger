@@ -1,3 +1,4 @@
+import { accountLabel, accountText } from './privacy.js';
 import { $, api, esc, fmt, fmtUnit, loadSettings, saveSettings, state, toast } from './common.js';
 import { openBuy, openDetail } from './purchases.js';
 import { paginate } from './pagination.js';
@@ -92,7 +93,7 @@ export function selectBatches(row) {
   message();
   const d = row.dataset;
   $('batch-name').innerHTML = itemLabel(d.item, d.account, d.server);
-  $('batch-account').textContent = d.account || '未关联账号';
+  $('batch-account').innerHTML = accountLabel(d.account);
   $('batch-server').textContent = d.server || '未指定区服';
   $('batch-qty').textContent = d.remain + ' 件';
   $('batch-price').textContent = fmt(d.price);
@@ -123,7 +124,7 @@ export async function openSelectedBatches(editSingle = false) {
   if (!rows.length) return toast('库存已变化，请刷新库存。', true);
   if (editSingle && rows.length === 1) return openBuy(rows[0]);
   const d = row.dataset;
-  openDetail(rows, [d.item, d.server || '未指定区服', d.account || '未关联账号', '买入明细'].join(' · '));
+  openDetail(rows, [d.item, d.server || '未指定区服', accountText(d.account), '买入明细'].join(' · '));
 }
 
 function setCollapsed(value, manual = false) {

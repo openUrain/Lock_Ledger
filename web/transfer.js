@@ -1,3 +1,4 @@
+import { accountLabel } from './privacy.js';
 import { $, esc, toast, openModal, api } from './common.js';
 import { paginate } from './pagination.js';
 
@@ -109,7 +110,7 @@ function confirmImport(fileName, apiPath, report) {
   table.innerHTML = `<thead><tr>${columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody></tbody>`;
   paginate('preview-table', rows, page => {
     table.tBodies[0].innerHTML = page.map(row =>
-      `<tr>${row.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('');
+      `<tr>${row.map((c,i) => `<td>${columns[i] === "账号" && c ? accountLabel(c) : esc(c)}</td>`).join('')}</tr>`).join('');
   }, { reset: true });
   $('import-confirm').hidden = failed;
   $('import-confirm').className = failed ? 'hidden' : 'btn ' + (replace ? 'btn-destructive' : 'btn-primary');

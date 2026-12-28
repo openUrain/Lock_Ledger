@@ -14,6 +14,7 @@ import socketserver
 import threading
 import time
 
+from daily_market import Archive, beijing_day
 from public_catalog import build_index
 from sources import PublicFeed, Unavailable
 
@@ -99,6 +100,14 @@ class Collector:
         if 'market' not in self.boards:
             sale = read(ROOT/'catalog/preview.json')
             self.boards['market'] = dict(started=sale['time'],finished=sale['finished'],rows=sale['rows'])
+        self.archive = Archive(state, self.market_day())
+        # 只导入有原始采集时间的在售快照。旧备份由部署工具按白名单提供。
+        for path in (ROOT/'catalog/preview.json', ROOT/'catalog/market-backup.json'):
+            if path.is_file():
+                old = read(path)
+                self.archive.record(dict(started=old.get('started',old.get('time')),rows=old['rows']),self.market_day())
+        if (state/'market.json').exists():
+            self.archive.record(self.boards['market'],self.market_day())
         if 'publicity' not in self.boards:
             notice = read(ROOT/'catalog/publicity.json')
             self.boards['publicity'] = dict(started=notice['started'],finished=notice['finished'],rows=notice['counts'])
@@ -111,6 +120,10 @@ class Collector:
             path = self.state / (key+'.history.json')
             if path.exists():
                 self.index_history(key, read(path))
+
+    @staticmethod
+    def market_day():
+        return beijing_day(now())
 
     def index_history(self, key, quote):
         with self.guard:
@@ -192,6 +205,8 @@ class Collector:
                 if group == 'market':
                     rows = {n:dict(low=q['low'],count=q['count']) for n,q in rows.items()}
             board = dict(started=started,finished=now(),rows=rows)
+            if group == 'market':
+                self.archive.record(board,self.market_day())
             publish(self.state / (group+'.json'),encode(board))
             with self.guard:
                 self.boards[group] = board
