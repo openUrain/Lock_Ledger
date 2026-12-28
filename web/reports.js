@@ -1,3 +1,5 @@
+import { accountLabel } from './privacy.js';
+import { ranked, bindRanking, rankKey } from './ranking.js';
 import { profitClass } from './appearance.js';
 import { $, esc, fmt, fmtProfit, showEmpty, api } from './common.js';
 import { paginate } from './pagination.js';
@@ -35,14 +37,29 @@ async function loadStats() {
   ]);
   if (g !== $('stats-group').value) return;
   renderOverview(overview);
-  paginate('stats-table', rows, renderStats, { key: g });
+  stats = {rows,g};
+  drawStats();
+}
+
+let stats;
+function drawStats() {
+  const {rows,g} = stats;
+  paginate('stats-table', ranked('stats-table',rows,r => r.profit), renderStats, {key:g+rankKey('stats-table')});
+}
+
+function groupLabel(r) {
+  if (stats.g === 'account') {
+    const at = r.label.lastIndexOf(' @');
+    return at < 0 ? esc(r.label) : accountLabel(r.label.slice(0, at)) + esc(r.label.slice(at));
+  }
+  return r.contexts ? itemLabel(r.label, null, null, r.contexts) : serverLabel(r.server, r.label);
 }
 
 function renderStats(rows) {
   const tbody = document.querySelector('#stats-table tbody');
   tbody.innerHTML = rows.map((r) => `
     <tr>
-      <td>${r.contexts ? itemLabel(r.label, null, null, r.contexts) : serverLabel(r.server, r.label)}</td>
+      <td>${groupLabel(r)}</td>
       <td class="num">${r.buy_cnt}</td>
       <td class="num">${fmt(r.buy_total)}</td>
       <td class="num">${fmt(r.sold_amt)}</td>
@@ -65,4 +82,5 @@ function renderStats(rows) {
   if (!rows.length) showEmpty(tbody, '暂无在库道具。历史卖出可在「交易流水」查看。');
 }
 
+bindRanking('stats-table', drawStats);
 export { loadOverview, loadStats };

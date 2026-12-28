@@ -71,7 +71,7 @@ assert not db.server_tags() and not item_art.choices()
                 self.assertEqual(len(files), count)
                 saved = self.path.parent / "backups" / result.stdout.strip()
                 self.assertIn(saved, files)
-                self.assertIn("-before-install-1.3.1-", saved.name)
+                self.assertIn("-before-install-1.3.8-", saved.name)
                 with closing(sqlite3.connect(saved.as_uri() + "?mode=ro&immutable=1", uri=True)) as copy:
                     self.assertEqual(copy.execute("PRAGMA integrity_check").fetchone(), ("ok",))
                     self.assertEqual(copy.execute("SELECT * FROM extra").fetchall(), [(b"\x00\xad\xff",)])
@@ -91,3 +91,17 @@ assert not db.server_tags() and not item_art.choices()
         self.assertFalse(result.stdout)
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual((self.path.parent / "backups").read_bytes(), b"reserved")
+
+    def test_preflight_also_saves_watch_and_preferences(self):
+        result = self.run_python('-c','import db;db.init_db()')
+        self.assertEqual(result.returncode,0)
+        with closing(sqlite3.connect(self.path.parent/'market.sqlite')) as m:
+            m.executescript("CREATE TABLE favorites(key); INSERT INTO favorites VALUES('bundle_91171');")
+        for key in ('account-defaults','table-preferences','window-preferences'):
+            (self.path.parent/(key+'.json')).write_bytes(b'{}')
+        result = self.prepare()
+        self.assertEqual(result.returncode,0)
+        folder = self.path.parent/'backups'/(Path(result.stdout.strip()).stem+'-settings')
+        self.assertEqual(len(list(folder.glob('*.json'))),3)
+        with closing(sqlite3.connect((folder/'market.sqlite').as_uri()+'?mode=ro',uri=True)) as m:
+            self.assertEqual(m.execute('SELECT key FROM favorites').fetchone()[0],'bundle_91171')

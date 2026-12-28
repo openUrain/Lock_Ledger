@@ -4,6 +4,7 @@ from collections import defaultdict
 from contextlib import closing
 import csv
 from datetime import datetime
+from decimal import Decimal
 import hashlib
 import io
 import json
@@ -20,6 +21,7 @@ ALIASES = {
     "remark": ["备注", "remark"],
     "item": ["道具", "道具名", "道具名称", "商品名称", "名称", "item"],
     "price": ["单价", "价格", "买入金额", "买入单价", "price"],
+    "total": ["总价", "总成本", "total"],
     "qty": ["数量", "库存数量", "库存数", "qty"],
     "date": ["日期", "买入日期", "date"],
 }
@@ -98,6 +100,18 @@ def stock_row(row, lookup):
         raise ValueError("请输入道具名称。")
     price = tx.price(row["price"])
     qty = tx.quantity(row["qty"])
+    if row["total"]:
+        total = tx.number(row["total"],"总价")
+        if total*100 != int(total*100):
+            raise ValueError("总价最多保留两位小数。")
+        if tx.cents(price,qty) != int(total*100):
+            # 旧版库存 CSV 将均摊单价显示到分，允许最多半分的显示误差。
+            unit = tx.number(row["price"],"单价")
+            if unit*100 != int(unit*100) or abs(unit*qty-total)>Decimal("0.005")*qty:
+                raise ValueError("单价、数量和总价冲突，请核对该行。")
+            price = float(total/qty)
+            if tx.cents(price,qty) != int(total*100):
+                raise ValueError("无法精确还原该行总成本。")
     tx.check_amount(price, qty)
     when = tx.valid_date(row["date"] or db.today())
     name, role = row["acc"], row["role"]
@@ -117,7 +131,7 @@ def stock_row(row, lookup):
     if (row['zone'] and row['zone'] != account['zone']) or server not in db.ZONES.get(account["zone"], []):
         raise ValueError("账号的大区与区服不匹配。")
     args = account["id"], item, price, qty, server, when, row["remark"]
-    display = [item, account["account_id"], server, price, qty, when, row["remark"]]
+    display = [item, account["account_id"], server, price, qty, tx.cents(price,qty)/100, when, row["remark"]]
     return args, display
 
 
@@ -160,7 +174,7 @@ def prepare(conn, kind, payload, *, preview_rows=True):
         report["old_buys"], report["old_sales"], report["unassigned"] = conn.execute(
             "SELECT (SELECT COUNT(*) FROM buys),(SELECT COUNT(*) FROM sales),"
             "(SELECT COUNT(*) FROM buys WHERE account_id IS NULL)").fetchone()
-        report["columns"] = ["行号", "道具名称", "账号", "区服", "单价", "数量", "日期", "备注"]
+        report["columns"] = ["行号", "道具名称", "账号", "区服", "单价", "数量", "总价", "日期", "备注"]
     if not errors:
         # 保证确认操作对应预览时那份文件、模式、导入日期和账本快照。
         digest = hashlib.sha256(conn.serialize())

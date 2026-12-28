@@ -150,3 +150,46 @@ class Entries(LedgerCase):
         db.init_db()
         self.assertEqual(db.get_account(2)['account_id'],'老账号')
         self.assertEqual(db.get_sale(1)['sale_time'],'2020-02-01 00:00:00')
+
+class BusinessDates(LedgerCase):
+    def test_dated_fifo_revalidated_and_backdated_reports(self):
+        import insights
+        early = self.buy(self.a,1,100,'2026-11-01')
+        same = self.buy(self.a,1,100,'2026-11-28')
+        late = self.buy(self.a,5,100,'2026-12-25')
+        self.buy(self.b,10,100,'2026-11-01')
+        args = dict(item='石头',server='梦江南',account_id=self.a,price=130,
+                    sale_date='2026-11-28',tax_rate=.05)
+        for func in (db.sale_preview,db.sell_fifo):
+            with self.assertRaises(ValueError):
+                func(qty=3,**args)
+        self.assertEqual(db.list_sales(),[])
+        self.assertEqual(db.sale_preview(qty=2,**args)['batches'],[(early,1),(same,1)])
+        db.sell_fifo(qty=2,**args)
+        self.assertEqual(db.sold_qty_of(late),0)
+        self.assertEqual(insights.earnings('month','2026-11-01')['profit'],4700)
+        with self.assertRaises(ValueError):
+            db.update_buy(early,self.a,'石头',100,1,'梦江南','2026-12-01')
+        db.sell_fifo('石头','梦江南',150,1,'2026-12-25',account_id=self.a)
+        self.assertEqual(db.list_sales()[0]['trade_day'],'2026-12-25')
+
+    def test_future_and_legacy_zero_qty(self):
+        import insights, ledger_import
+        from datetime import date, timedelta
+        today = db.today()
+        future = (date.today()+timedelta(days=3)).isoformat()
+        self.buy(self.a,1,0,today)
+        with self.assertRaises(ValueError):
+            self.buy(self.a,date=future)
+        with self.assertRaises(ValueError):
+            db.sell_fifo('石头','梦江南',100,1,future,account_id=self.a)
+        self.assertEqual(db.inventory('all')[0]['remain'],1)
+        self.assertEqual(db.stats_overview()['profit'],0)
+        report = ledger_import.preview('inventory',dict(mode='merge',csv=
+            '道具,账户,区服,单价,数量,日期\n石头,A,梦江南,2,1,'+future))
+        self.assertEqual(report['errors'][0]['line'],2)
+        with db.transaction() as conn:
+            conn.execute("INSERT INTO buys(item,price,qty,server,buy_date) VALUES('零',5,0,'梦江南',?)",(today,))
+        for period in ('day','week','month','quarter'):
+            r = insights.earnings(period)
+            self.assertEqual((r['count'],r['bought'],r['buyQty']),(1,0,1))

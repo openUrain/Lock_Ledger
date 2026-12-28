@@ -6,11 +6,13 @@ import io
 import tarfile
 import tempfile
 import sys
+import argparse
+import json
 
 ROOT = Path(__file__).resolve().parents[1]
 WHEEL = 'waitress-3.0.2-py3-none-any.whl'
 SHA = 'c56d67fd6e87c2ee598b76abdd4e96cfad1f24cacdea5078d382b1f9d7b5ed2e'
-FILES = ('gateway.py','sources.py','public_catalog.py','collector.py','catalog/seed.json',
+FILES = ('quotes.py','daily_market.py','gateway.py','sources.py','public_catalog.py','collector.py','catalog/seed.json',
          'catalog/preview.json','catalog/publicity.json','ops/lock-ledger.service')
 INSTALL = r"""
 set -eu
@@ -52,15 +54,24 @@ systemctl enable lock-ledger
 echo "active=$dest previous=$previous"
 """
 
-def deploy():
+def deploy(wheel_path=None, board_path=None):
     data={name:(ROOT/name).read_bytes() for name in FILES}
-    with tempfile.TemporaryDirectory() as folder:
-        subprocess.run([sys.executable,'-m','pip','download','--disable-pip-version-check',
-                        '--only-binary=:all:','--no-deps','-d',folder,'waitress==3.0.2'],check=True)
-        wheel = (Path(folder)/WHEEL).read_bytes()
-        if hashlib.sha256(wheel).hexdigest() != SHA:
-            raise ValueError('Waitress checksum mismatch')
-        data[WHEEL] = wheel
+    if board_path:
+        # 历史种子仅取已确认的公开全市场在售数据，剔除不属于日报的字段。
+        old=json.loads(board_path.read_bytes())
+        rows={name:dict(low=q['low'],count=q['count']) for name,q in old['rows'].items()}
+        data['catalog/market-backup.json']=json.dumps(dict(started=old['started'],rows=rows),
+            ensure_ascii=False,separators=(',',':')).encode()
+    if wheel_path:
+        wheel=wheel_path.read_bytes()
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([sys.executable,'-m','pip','download','--disable-pip-version-check',
+                            '--only-binary=:all:','--no-deps','-d',folder,'waitress==3.0.2'],check=True)
+            wheel=(Path(folder)/WHEEL).read_bytes()
+    if hashlib.sha256(wheel).hexdigest()!=SHA:
+        raise ValueError('Waitress checksum mismatch')
+    data[WHEEL]=wheel
     data['checksums']=''.join(hashlib.sha256(v).hexdigest()+'  '+k+'\n' for k,v in data.items()).encode()
     release=hashlib.sha256(data['checksums']).hexdigest()[:16]
     payload=io.BytesIO()
@@ -76,4 +87,8 @@ def deploy():
                    input=payload.getvalue(),check=True,timeout=120)
 
 if __name__=='__main__':
-    deploy()
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--wheel',type=Path)
+    parser.add_argument('--market-backup',type=Path)
+    args=parser.parse_args()
+    deploy(args.wheel,args.market_backup)

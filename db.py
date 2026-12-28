@@ -4,7 +4,6 @@ import json
 import os
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import date
 import transactions as tx
 import undo
 import ledger_schema
@@ -48,7 +47,7 @@ def init_db():
 
 
 def today():
-    return date.today().isoformat()
+    return tx.today()
 
 
 @contextmanager
@@ -182,15 +181,15 @@ def list_buys(item=None, server=None, account_id="*"):
     """, args)
 
 
-def sale_preview(item, server, price, qty, tax_rate=0, *, account_id):
+def sale_preview(item, server, price, qty, tax_rate=0, *, account_id, sale_date):
     with closing(get_conn()) as conn:
-        return tx.plan_sale(conn, account_id, item, server, price, qty, tax_rate)
+        return tx.plan_sale(conn, account_id, item, server, price, qty, tax_rate, sale_date)
 
 
 def sell_fifo(item, server, price, qty, sale_date, tax_rate=0, remark="", *, account_id,
               expected_batches=None, details=False):
     with transaction() as conn:
-        plan = tx.plan_sale(conn, account_id, item, server, price, qty, tax_rate)
+        plan = tx.plan_sale(conn, account_id, item, server, price, qty, tax_rate, sale_date)
         if expected_batches is not None and expected_batches != [list(b) for b in plan["batches"]]:
             raise ValueError("库存已变化，请重新确认卖出金额。")
         ids = tx.record_sale(conn, plan, sale_date, remark)
@@ -210,13 +209,14 @@ def get_sale(sid):
 SALE_ENTRIES = """
         WITH running AS (
             SELECT *, SUM(qty) OVER (PARTITION BY buy_id ORDER BY id ROWS UNBOUNDED PRECEDING) AS cumulative_qty
-            FROM sales
+            FROM sales WHERE qty>0
         ), entries AS MATERIALIZED (
-            SELECT s.*, b.item, b.server, b.price AS buy_price, a.account_id AS account,
+            SELECT s.*, COALESCE(NULLIF(s.sale_date,''),substr(s.sale_time,1,10)) AS trade_day,
+                   b.item, b.server, b.price AS buy_price, a.account_id AS account,
                    amount(s.price,s.qty) AS gross_cents, fee(s.price,s.qty,s.tax_rate) AS fee_cents,
                    -- 用相邻累计成本之差分摊，保留原始高精度买入价并消除逐条舍入尾差。
                    amount(b.price,s.cumulative_qty)-amount(b.price,s.cumulative_qty-s.qty) AS cost_cents
-            FROM running s JOIN buys b ON b.id=s.buy_id LEFT JOIN accounts a ON a.id=b.account_id
+            FROM running s JOIN buys b ON b.id=s.buy_id AND b.qty>0 LEFT JOIN accounts a ON a.id=b.account_id
         )
 """
 
@@ -225,7 +225,7 @@ def list_sales():
     return fetch(SALE_ENTRIES + """
         SELECT *, fee_cents/100.0 AS fee, (gross_cents-fee_cents)/100.0 AS net,
                (gross_cents-fee_cents-cost_cents)/100.0 AS profit
-        FROM entries ORDER BY id DESC
+        FROM entries ORDER BY trade_day DESC,id DESC
     """)
 
 
@@ -234,7 +234,7 @@ _BATCHES = """
     WITH sold AS (
         SELECT buy_id, COUNT(*) AS sale_cnt, SUM(qty) AS sold_qty,
                SUM(amount(price,qty)) AS gross, SUM(fee(price,qty,tax_rate)) AS fees
-        FROM sales GROUP BY buy_id
+        FROM sales WHERE qty>0 GROUP BY buy_id
     ), batches AS (
         SELECT b.*, a.account_id AS acc, a.server AS acc_server,
                COALESCE(s.sale_cnt,0) AS sale_cnt, COALESCE(s.sold_qty,0) AS sold_qty,
@@ -302,6 +302,20 @@ def inventory(group="server"):
         FROM batches WHERE qty > sold_qty GROUP BY {grouping} ORDER BY item, label, account
     """)
     return [dict(r, price=r["remain_cost"]/r["remain"]) for r in rows]
+
+
+def date_warnings():
+    # 原样保留历史关系，逐条列出影响，供本人自行核对。
+    return [dict(row) for row in fetch('''
+        SELECT '买入' AS kind,id,item,buy_date AS day,qty,'库存和成本' AS impact
+        FROM buys WHERE buy_date>?
+        UNION ALL
+        SELECT '卖出',s.id,b.item,COALESCE(NULLIF(s.sale_date,''),substr(s.sale_time,1,10)),s.qty,
+               '库存和已实现收益'
+        FROM sales s JOIN buys b ON b.id=s.buy_id
+        WHERE COALESCE(NULLIF(s.sale_date,''),substr(s.sale_time,1,10))>?
+           OR COALESCE(NULLIF(s.sale_date,''),substr(s.sale_time,1,10)) BETWEEN '0001-01-01' AND date(b.buy_date,'-1 day')
+    ''',(today(),today()))]
 
 
 def stock_options():

@@ -32,7 +32,7 @@ class UndoTests(LedgerCase):
         with self.assertRaises(ValueError), undo.request():
             self.sell(self.a, 3)
         with undo.request() as reply:
-            db.sale_preview('石头', '梦江南', 1, 1, account_id=self.b)
+            db.sale_preview('石头', '梦江南', 1, 1, account_id=self.b,sale_date=db.today())
             self.assertFalse(reply)
         db.undo_latest(latest)
         self.assertEqual(before, self.snapshot())

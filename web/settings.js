@@ -49,7 +49,7 @@ function renderCatalog({jobs, version, count, iconCount}) {
   else if (job.error?.includes('目录同步中')) message = '道具图标正在同步，请稍后再检查。';
   else if (job.error || data.catalogStatus?.includes('失败')) message = '暂时无法更新，仍可使用本地数据。';
   else if (data.catalogStatus && data.catalogStatus !== '已更新') message = '正在检查新道具，当前显示上次结果。';
-  if ($('catalog-status').textContent !== message) $('catalog-status').textContent = message;
+  $('catalog-status').textContent = !job.progress && !job.error && data.noticeError ? data.noticeError : message;
   $('catalog-version').textContent = 'V' + version;
   $('catalog-count').textContent = count.toLocaleString('zh-CN') + ' 件 · ' + iconCount.toLocaleString('zh-CN') + ' 个图标';
   $('catalog-time').textContent = time ? new Date(time * 1000).toLocaleString('zh-CN', {hour12:false}) : '尚未同步';

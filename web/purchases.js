@@ -1,3 +1,4 @@
+import { accountText } from './privacy.js';
 import { $, META, state, esc, fmt, fmtUnit, today, toast, invalid, openModal, closeModal, ask, showEmpty, setActions, api, refreshAfterWrite } from './common.js';
 import { paginate } from './pagination.js';
 import { itemLabel } from './art.js';
@@ -6,7 +7,7 @@ import { itemLabel } from './art.js';
 function fillAccountSelect(selectedAccountId) {
   const seen = new Set(META.accounts.map(a => a.account_id));
   $('buy-account').innerHTML = '<option value="">请选择账号</option>' +
-    Array.from(seen).map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join('');
+    Array.from(seen).map((k) => `<option value="${esc(k)}">${esc(accountText(k))}</option>`).join('');
   if (selectedAccountId) $('buy-account').value = selectedAccountId;
 }
 
@@ -21,6 +22,10 @@ function accountServers(accountId) {
 
 function updateBuyZoneServer(selectedServer = '') {
   const accountId = $('buy-account').value;
+  // 已选库存、历史批次明确指定的区服优先。手动改大区时只刷新候选区服。
+  if (!selectedServer && accountId) {
+    selectedServer = META.accounts.find(a => a.account_id === accountId && a.isDefault)?.server || '';
+  }
   const servers = accountServers(accountId);
   const zones = new Set();
   servers.forEach((s) => {
@@ -50,6 +55,7 @@ function updateBuyServerList(selectedServer = '') {
 }
 
 function openBuy(buy = null, prefill = null) {
+  $('buy-date').max = today();
   state.buyEditId = buy ? buy.id : null;
   state.buyEditData = buy || null;
   const sold = Number(buy?.sold_qty || 0);
@@ -167,7 +173,7 @@ function renderDetail(rows) {
   const tbody = document.querySelector('#detail-table tbody');
   setActions(['btn-detail-edit', 'btn-detail-del'], false);
   tbody.innerHTML = rows.map((b) => {
-    const acc = (b.acc_id || '') + (b.acc_server ? ` @${b.acc_server}` : '');
+    const acc = (b.acc_id ? accountText(b.acc_id) : '') + (b.acc_server ? ` @${b.acc_server}` : '');
     return `<tr data-id="${b.id}">
       <td>${b.id}</td><td class="num">${fmtUnit(b.price)}</td><td class="num">${b.qty}</td>
       <td class="num">${b.sold_qty}</td><td class="num">${b.qty - b.sold_qty}</td>
@@ -194,7 +200,7 @@ async function deleteBuy(buy) {
   if (!buy) return;
   if (buy.sold_qty > 0) return toast('这笔买入已有卖出记录，请先在「交易流水」中核对并删除对应卖出。', true);
   if (!await ask('删除这笔买入？',
-    `${buy.item} · ${buy.server} · ${buy.acc_id || '未关联账号'}\n将移除 ${buy.qty} 件库存，买入总额减少 ${fmt(buy.price * buy.qty)}。`, '删除买入')) return;
+    `${buy.item} · ${buy.server} · ${accountText(buy.acc_id)}\n将移除 ${buy.qty} 件库存，买入总额减少 ${fmt(buy.price * buy.qty)}。`, '删除买入')) return;
   await api('/api/buys/' + buy.id, 'DELETE');
   closeModal('modal-buy');
   closeModal('modal-detail');

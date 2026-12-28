@@ -1,3 +1,5 @@
+import { bindPrivacy } from './privacy.js';
+import { loadColumns } from './columns.js';
 import { bindInsights, pages } from './insights.js';
 import { applyDisplay } from './appearance.js';
 import { $, state, toast, clearError, closeModal, setActions, bindAction, loadSettings, saveSettings, refreshMetadata, refreshAfterWrite, onRefresh } from './common.js';
@@ -9,7 +11,7 @@ import { bindPickers } from './pickers.js';
 import { bindArtPicker } from './art-picker.js';
 import { bindBatches, selectBatches, openSelectedBatches } from './batches.js';
 import { download, bindImportMenu, closeMenus } from './transfer.js';
-import { loadAccounts, openAccount, editAccount, delAccount, saveAccount, zoneChanged } from './accounts.js';
+import { defaultsSaved, loadAccounts, openAccount, editAccount, delAccount, saveAccount, zoneChanged } from './accounts.js';
 import { INV_SORT_COLS, loadInventory, renderInventory, populateInvFilters } from './inventory.js';
 import { openBuy, buyTotal, saveBuy, editBuyFromDetail, deleteBuy, updateBuyZoneServer, updateBuyServerList } from './purchases.js';
 import { loadSales, renderSales, delSale, openSell, saveSell, sellTotal } from './sales.js';
@@ -22,7 +24,7 @@ async function showView(name, restore = false) {
   panel.setAttribute('aria-busy', 'true');
   try {
     if (name === 'inventory') {
-      await Promise.all([refreshMetadata(), loadInventory()]);
+      await Promise.all([defaultsSaved().then(() => refreshMetadata()), loadInventory()]);
       populateInvFilters();
       renderInventory(restore);
     } else {
@@ -156,7 +158,7 @@ function bindEvents() {
   bindAction('btn-detail-del', () => deleteBuy(state.detailRows.find(b => b.id === state.detailSelected)));
 
   ['buy-price', 'buy-qty'].forEach((id) => $(id).addEventListener('input', buyTotal));
-  ['sell-price', 'sell-qty'].forEach((id) => $(id).addEventListener('input', sellTotal));
+  ['sell-price', 'sell-qty', 'sell-date'].forEach((id) => $(id).addEventListener('input', sellTotal));
   $('sell-tax').addEventListener('change', sellTotal);
 
   $('buy-account').addEventListener('change', () => updateBuyZoneServer(''));
@@ -171,10 +173,12 @@ async function init() {
   const settings = loadSettings();
   window.addEventListener('fontschanged', fitOverview);
   applyDisplay({ light: (document.body.dataset.startTheme || settings.theme) === 'light', appearance: settings.appearance });
+  bindPrivacy();
   bindPickers();
   bindArtPicker();
   bindBatches();
   WindowControls.connect();
+  await loadColumns();
   await Promise.all([loadStats(), reloadTags().catch(() => toast('区服标签读取失败，请刷新页面。', true))]);
   onRefresh(async () => {
     const name = document.querySelector('.tab.active').dataset.tab;
@@ -191,6 +195,9 @@ async function init() {
     if (event.target === document || event.target.matches('main, .panel, .inventory-sheet')) closeMenus();
   }, true);
   window.addEventListener('resize', fitOverview);
+  if (document.documentElement.dataset.previewTab === 'accounts') {
+    document.querySelector('[data-tab="accounts"]').click();
+  }
   document.documentElement.dataset.ready = 'true';
 }
 

@@ -1,7 +1,7 @@
 """使用隔离示例账本和固定行情验证周期、持仓和自选状态。"""
 from pathlib import Path
 from datetime import date, timedelta
-import calendar
+import re
 from unittest.mock import patch
 from browser_lab import browser, db, go, snap, expect, OUT
 from sources import price_history
@@ -16,12 +16,11 @@ today = date.today()
 curve = price_history({today - timedelta(days=i):[150000+i*100] for i in range(1,31) if i!=2},today)['trend']
 m.store({key: dict(low=190000, count=2, prices=[190000,210000],
                    noticeCount=7, noticeTime=now, noticeSource='公示测试',
-                   trend=curve,average=150000, high=165000, bottom=135000, samples=2,
+                   trend=curve,average=150000, high=165000, bottom=135000, samples=sum(row['samples'] for row in curve),
                    provider='本地测试', quoted=now, listingTime=now, referenceTime=now)})
 with m.conn as conn:
     conn.execute('INSERT INTO jobs(id,attempt,success) VALUES(?,?,?)', ('detail:' + key,now,now))
 today = date.today()
-days = calendar.monthrange(today.year,today.month)[1]
 
 def check_earnings(p):
     controls = p.locator('#periods button, #earlier, #period-label, #later, #period-reset')
@@ -34,11 +33,36 @@ def check_earnings(p):
 
     cells = p.locator('.trend-cell')
     panel = p.locator('.earnings-popover')
-    expect(cells).to_have_count(days)
+    p.click('[data-period=day]')
+    expect(cells).to_have_count(30)
+    expect(p.locator('.curve-head')).not_to_contain_text('单位')
+    p.click('[data-chart=bar]')
     initial = positions()
-    for period, count in [('week',7),('day',1),('quarter',3),('month',days)]:
+    for period, count in [('week',12),('day',30),('quarter',8),('month',12)]:
         p.click('[data-period='+period+']')
+        expect(p.locator('[data-period='+period+']')).to_have_attribute('aria-pressed','true')
         expect(cells).to_have_count(count)
+        ticks = cells.locator('small').all_text_contents()
+        if period=='quarter':
+            assert all(re.fullmatch(r'\d{4}年第[1-4]季度',v) for v in ticks)
+        if period=='month':
+            assert all(re.fullmatch(r'\d{4}年\d{2}月',v) for v in ticks)
+        if period=='day':
+            for i,v in enumerate(ticks):
+                when = today-timedelta(days=count-1-i)
+                assert v == when.strftime('%m月%d日' if when.year==today.year else '%Y年%m月%d日')
+        p.wait_for_function("""() => {
+          const labels=[...document.querySelectorAll('.trend small:not([hidden])')].map(t=>t.getBoundingClientRect());
+          return labels.length>1 && labels.every((r,i)=>!i || r.left>=labels[i-1].right+8);
+        }""", timeout=2200)
+        before = p.locator('.income-summary').inner_text()
+        p.click('[data-chart=line]')
+        expect(p.locator('.earnings-line')).to_be_visible()
+        expect(cells.first.locator('.trend-bar')).to_be_hidden()
+        assert p.locator('.earnings-line polyline').evaluate('e=>e.points.length')==count
+        assert before == p.locator('.income-summary').inner_text()
+        p.locator('[data-chart=line]').press('ArrowLeft')
+        expect(cells.first.locator('.trend-bar')).to_be_visible()
         expect(p.locator('#later')).to_be_disabled()
         assert positions() == initial
         expect(panel).to_be_hidden()
@@ -46,12 +70,12 @@ def check_earnings(p):
         for i, fx, fy in [(0,.2,.1), (0,.7,.6), (count-1,.95,.96)]:
             cell = cells.nth(i)
             stamp, profit = cell.get_attribute('aria-label').split('　')
-            assert len(stamp) == (7 if period == 'quarter' else 10)
+            assert stamp
             x = box['x'] + box['width'] * (i + fx) / count
             y = box['y'] + box['height'] * fy
             p.mouse.move(x,y)
             expect(panel).to_be_visible()
-            expect(panel.locator('time')).to_have_text(stamp.replace('-', '/'))
+            expect(panel.locator('time')).to_have_text(stamp)
             expect(panel.locator('strong')).to_have_text(profit)
             assert panel.locator('strong').evaluate('e => getComputedStyle(e).color') == \
                 cell.locator('.trend-bar').evaluate('e => getComputedStyle(e).color')
@@ -71,7 +95,7 @@ def check_earnings(p):
         if period == 'week':
             cells.first.press('ArrowRight')
             expect(cells.nth(1)).to_be_focused()
-            expect(panel.locator('time')).to_have_attribute('datetime', cells.nth(1).get_attribute('aria-label')[:10])
+            expect(panel.locator('time')).to_have_attribute('datetime', cells.nth(1).get_attribute('aria-label')[:10].replace('.', '-'))
             p.keyboard.press('Escape')
             expect(panel).to_be_hidden()
         p.click('#earlier')
@@ -81,6 +105,47 @@ def check_earnings(p):
         expect(p.locator('#later')).to_be_disabled()
         assert positions() == initial
 
+    p.click('[data-period=day]')
+    expect(cells).to_have_count(30)
+    track = p.locator('.curve .chart-switch').bounding_box()
+    p.mouse.move(track['x']+27,track['y']+15)
+    p.mouse.down()
+    p.mouse.move(track['x']+115,track['y']+15,steps=5)
+    p.mouse.up()
+    expect(p.locator('[data-chart=line]')).to_have_attribute('aria-pressed','true')
+    box=p.locator('.trend').bounding_box()
+    x,y=box['x']+box['width']*.43,box['y']+box['height']*.43
+    p.mouse.move(x,y)
+    expect(panel).to_be_visible()
+    previous=panel.locator('time').get_attribute('datetime')
+    p.mouse.wheel(0,-100)
+    expect(cells).to_have_count(24)
+    assert cells.nth(int(24*.43)).get_attribute('aria-label').startswith(previous.replace('-','/'))
+    expect(p.locator('[data-period=day]')).to_have_attribute('aria-pressed','true')
+    expect(p.locator('.earnings-line')).to_be_visible()
+    before=cells.last.get_attribute('aria-label')
+    p.keyboard.down('Shift')
+    p.mouse.wheel(0,-100)
+    p.keyboard.up('Shift')
+    expect(cells.last).not_to_have_attribute('aria-label',before)
+    expect(cells).to_have_count(24)
+    shifted = cells.last.get_attribute('aria-label')
+    p.click('[data-period=quarter]')
+    expect(cells).to_have_count(8)
+    p.click('[data-period=day]')
+    expect(cells).to_have_count(24)
+    expect(cells.last).to_have_attribute('aria-label',shifted)
+    p.mouse.move(x,y)
+    p.mouse.wheel(100,0)
+    expect(cells.last).to_have_attribute('aria-label',before)
+    p.mouse.wheel(0,100)
+    expect(cells).to_have_count(30)
+    p.mouse.move(1,1)
+    if p.locator('#period-reset').is_enabled():
+        p.click('#period-reset')
+    expect(p.locator('#later')).to_be_disabled()
+    p.click('[data-chart=bar]')
+
 
 with browser(False) as p:
     go(p,'earnings')
@@ -88,7 +153,7 @@ with browser(False) as p:
     check_earnings(p)
     go(p,'market')
     expect(p.locator('#market-table thead th')).to_have_text(
-        ['外观','最低挂牌价','公示数量','在售数量','更新时间','自选'])
+        ['外观','在售最低','公示数量','在售数量','更新时间','自选'])
     snap(p,'market')
     p.fill('#market-query','飞天舞阙礼盒')
     expect(p.locator('#market-table tbody tr').first.locator('td').nth(2)).to_have_text('—')
@@ -108,6 +173,7 @@ with browser(False) as p:
     expect(dialog.locator('.quote-grid dd').nth(2)).to_have_text('2')
     expect(dialog.get_by_role('heading', level=2, name='念头通达礼盒')).to_be_visible()
     expect(dialog.get_by_role('heading', level=3, name='价格预警')).to_be_visible()
+    dialog.locator('.price-history').get_by_role('button',name='爱剑三').click()
     chart=dialog.locator('.history-plot')
     expect(chart).to_be_visible()
     expect(dialog.locator('.price-line.carried')).to_have_count(1)
@@ -145,22 +211,22 @@ with browser(False) as p:
     expect(p.locator('.rule').first).to_contain_text('已关闭')
     p.keyboard.press('Escape')
     go(p,'watch')
-    expect(p.locator('#watch-table thead')).to_contain_text('爱剑三 30 日参考均价')
+    expect(p.locator('#watch-table thead')).to_contain_text('参考均价')
     snap(p,'watch')
     go(p,'events')
     expect(p.locator('#events-table tbody tr')).to_have_count(2)
     p.click('#mark-seen')
     expect(p.locator('.dot')).to_have_count(0)
     go(p,'holdings')
-    expect(p.locator('#hold-totals')).to_contain_text('爱剑三 30 日参考均价估值')
+    expect(p.locator('#hold-totals')).to_contain_text('总盈亏 · 万宝楼')
     guide = p.locator('#hold-guide')
     expect(guide).to_be_hidden()
     assert '手续费' not in p.inner_text('#panel-holdings')
     snap(p,'holdings')
-    p.get_by_role('button', name='估值说明').click()
+    p.get_by_role('button', name='计算说明').click()
     expect(guide).to_be_visible()
-    expect(guide).to_contain_text('未扣除卖出手续费')
-    expect(guide).to_contain_text('暂时没有已核实的成交均价')
+    expect(guide).to_contain_text('扣除 5% 手续费')
+    expect(guide).to_contain_text('成交真实性未独立验证')
     expect(guide).to_contain_text('最早报价')
     assert guide.bounding_box()['y'] >= p.locator('#hold-help').bounding_box()['y'] + 34
     snap(p,'valuation')

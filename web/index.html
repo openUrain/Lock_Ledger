@@ -53,6 +53,12 @@
       预警通知
     </button>
   </nav>
+  <button class="btn-settings" id="privacy-toggle" title="隐藏账号" aria-label="隐藏账号" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <g class="eye-open"><path d="M2 12Q6 5.5 12 5.5T22 12Q18 18.5 12 18.5T2 12Z"/><circle cx="12" cy="12" r="3.1"/></g>
+      <path class="eye-closed" d="M2.5 9Q12 20.5 21.5 9M6.5 12.7 4.6 15.5M12 14.8V18M17.5 12.7 19.4 15.5"/>
+    </svg>
+  </button>
   <button class="btn-settings" id="btn-settings" title="设置" aria-label="设置">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l.7 2.6 2 .9 2.5-1.2 2 3.5-2 2V14l2 2-2 3.5-2.5-1.2-2 .9L14 22h-4l-.7-2.8-2-.9-2.5 1.2-2-3.5 2-2V9.8l-2-2 2-3.5 2.5 1.2 2-.9Z"/><circle cx="12" cy="12" r="3.3"/></svg>
     设置
@@ -92,7 +98,7 @@
     <div class="table-wrap">
       <table class="table" id="stats-table">
         <thead><tr>
-          <th>维度</th><th class="num">买入笔数</th><th class="num">总投入</th><th class="num">已售收入</th><th class="num">已实现盈亏</th><th class="num">库存成本</th>
+          <th>维度</th><th class="num">买入笔数</th><th class="num">总投入</th><th class="num">已售收入</th><th class="num" data-order="profit">已实现盈亏</th><th class="num">库存成本</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -104,6 +110,7 @@
     <div class="inventory-sheet">
       <div class="toolbar">
         <h1>库存管理</h1>
+          <button id="date-warnings" type="button" class="btn" hidden></button>
         <div class="tb-right">
           <button class="btn btn-primary" id="btn-buy">买入</button>
           <button class="btn btn-danger" id="btn-sell">卖出</button>
@@ -122,7 +129,7 @@
         <input type="file" id="inv-file" accept=".csv,.xlsx" style="display:none">
       </div>
       <div class="filters">
-        <input type="search" id="inv-search" class="input" aria-label="搜索库存" placeholder="道具名、区服或账号">
+        <span class="account-field inv-query"><input type="search" id="inv-search" autocomplete="off" class="input" aria-label="搜索库存" placeholder="道具名、区服或账号"><span aria-hidden="true">**********</span></span>
         <select aria-label="按账号筛选" id="inv-account" class="select"><option value="">全部账号</option></select>
         <select aria-label="按区服筛选" id="inv-server" class="select"><option value="">全部区服</option></select>
       </div>
@@ -166,12 +173,12 @@
       <h1>交易流水</h1>
       <button class="btn" id="btn-tx-refresh">刷新</button>
       <button class="btn btn-danger" id="btn-tx-del">删除选中</button>
-      <input type="search" aria-label="搜索交易流水" id="tx-search" class="input" placeholder="道具名、区服、账号或备注" style="width:220px">
+      <span class="account-field tx-query"><input type="search" aria-label="搜索交易流水" id="tx-search" autocomplete="off" class="input" placeholder="道具名、区服、账号或备注"><span aria-hidden="true">**********</span></span>
     </div>
     <div class="table-wrap">
       <table class="table clickable" id="tx-table">
         <thead><tr>
-          <th>交易时间</th><th>道具名</th><th>服务器</th><th class="num">买入单价</th><th class="num">税后单价</th><th class="num">数量</th><th class="num">手续费</th><th class="num">收益</th><th class="num">剩余库存</th><th>备注</th>
+          <th data-column="交易时间" title="悬停日期查看录入时间">交易日期</th><th>道具名</th><th>服务器</th><th class="num">买入单价</th><th class="num">税后单价</th><th class="num">数量</th><th class="num">手续费</th><th class="num" data-order="profit">收益</th><th class="num">剩余库存</th><th>备注</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -209,13 +216,13 @@
     <div class="toolbar">
       <h1>收益统计</h1>
       <div class="periods" id="periods">
-        <button data-period="day">日</button><button data-period="week">周</button>
-        <button data-period="month" aria-pressed="true">月</button><button data-period="quarter">季</button>
+        <button data-period="day" aria-pressed="true">日</button><button data-period="week">周</button>
+        <button data-period="month">月</button><button data-period="quarter">季</button>
       </div>
       <div class="period-switch"><button id="earlier" aria-label="上一周期">‹</button>
         <strong id="period-label"></strong><button id="later" aria-label="下一周期">›</button>
       </div>
-      <button class="btn" id="period-reset">本月</button>
+      <button class="btn" id="period-reset">今日</button>
     </div>
     <div id="period-content"></div>
   </section>
@@ -227,37 +234,65 @@
     </div>
     <div class="market-note"><span id="market-note"></span><span class="progress-note"></span></div>
     <div class="table-wrap"><table class="table" id="market-table">
-      <thead><tr><th>外观</th><th class="num">最低挂牌价</th><th class="num">公示数量</th><th class="num">在售数量</th><th class="num">更新时间</th><th class="num">自选</th></tr></thead><tbody></tbody>
+      <thead><tr><th>外观</th><th class="num">在售最低</th><th class="num">公示数量</th><th class="num">在售数量</th><th class="num">更新时间</th><th class="num">自选</th></tr></thead><tbody></tbody>
     </table></div>
   </section>
   <section class="panel hidden research" id="panel-watch">
     <div class="toolbar">
       <h1>我的自选</h1>
+      <div class="movement-choice"><span>涨跌</span>
+        <div class="chart-switch compact movement-switch" role="group" aria-label="单日和七日涨跌显示方式">
+          <button type="button" data-unit="price" aria-pressed="true">价格</button>
+          <button type="button" data-unit="rate" aria-pressed="false">幅度</button>
+        </div>
+      </div>
       <input type="search" class="input lookup" id="watch-query" placeholder="搜索外观名称或简称" aria-label="搜索我的自选">
       
     </div>
     <div class="market-note"><span id="watch-note"></span><span class="progress-note"></span></div>
     <div class="table-wrap"><table class="table" id="watch-table">
-      <thead><tr><th>外观</th><th class="num">最低挂牌价</th><th class="num">爱剑三 30 日参考均价</th><th class="num">预警条件</th><th class="num">管理</th></tr></thead><tbody></tbody>
+      <thead><tr><th>外观</th><th class="num" title="万宝楼在售最低单价，未扣税">在售最低</th>
+        <th class="num" title="爱剑三 W 类参考均价，取近 30 个完整自然日的有效样本">参考均价</th>
+        <th class="num" data-order="dailyChange" title="万宝楼税前在售最低价与昨天相比">单日涨跌</th>
+        <th class="num" data-order="weeklyChange" title="万宝楼税前在售最低价与七天前相比">七日涨跌</th>
+        <th class="num">预警条件</th><th class="num">管理</th></tr></thead><tbody></tbody>
     </table></div>
   </section>
   <section class="panel hidden research" id="panel-holdings">
     <div class="toolbar">
       <h1>我的持仓</h1>
+      <div class="movement-choice"><span>涨跌</span>
+        <div class="chart-switch compact movement-switch" role="group" aria-label="单日和七日涨跌显示方式">
+          <button type="button" data-unit="price" aria-pressed="true">价格</button>
+          <button type="button" data-unit="rate" aria-pressed="false">幅度</button>
+        </div>
+      </div>
       <button id="hold-help" popovertarget="hold-guide">
         <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 6v.4M10 9v5"/></svg>
-        估值说明
+        计算说明
       </button>
     </div>
     <div id="hold-guide" popover aria-labelledby="hold-help">
-      <p>持仓成本包含所有区服和账号。估值和浮动盈亏只计算有报价的持仓，未扣除卖出手续费。</p>
-      <p>爱剑三近 30 日均价仅供参考，暂时没有已核实的成交均价。</p>
-      <p>在持仓批次中点「查看行情」可更新报价。</p>
+      <p>持仓单价为全部区服和账号的剩余成本除以剩余数量。在售最低按每批扣除 5% 手续费。优先显示万宝楼直查，未直查的参考快照单独标注。</p>
+      <p>总盈亏按各批次剩余数量计算，再扣除剩余成本。万宝楼按批次扣 5% 手续费，爱剑三直接按参考均价计算。缺价或报价过期的持仓不计盈亏。待核验时可沿用一小时内的上次直查。悬停状态可看拉取与核验时间。</p>
+      <p>爱剑三 W 类参考均价取最近 30 个完整自然日的有效样本。成交真实性未独立验证。</p>
+      <p>涨跌按万宝楼税前在售最低价与昨天、七天前最后一次有效报价比较。价格显示每件价差，幅度为价差除以对应日期的价格。按北京时间计日，缺价显示「—」。服务器保留近 90 天行情，启动后自动补齐可用日期。</p>
+      <p id="history-state"></p>
       <p id="hold-freshness"></p>
     </div>
     <div id="hold-totals"></div>
     <div class="table-wrap"><table class="table" id="holdings-table">
-      <thead><tr><th>外观</th><th class="num">数量</th><th class="num">持仓成本</th><th class="num">挂牌估值</th><th class="num">浮动盈亏</th><th class="num">参考均价估值</th><th class="num">浮动盈亏</th></tr></thead><tbody></tbody>
+      <thead><tr><th>外观</th><th class="num">数量</th><th class="num" title="剩余成本 ÷ 剩余数量">持仓单价</th>
+        <th class="num" title="万宝楼在售最低单价，已扣 5% 手续费">在售最低<small>税后</small></th>
+        <th class="num" title="爱剑三 W 类参考均价，取近 30 个完整自然日的有效样本">参考均价</th>
+        <th class="num" data-order="dailyChange" title="万宝楼税前在售最低价与昨天相比">单日涨跌</th>
+        <th class="num" data-order="weeklyChange" title="万宝楼税前在售最低价与七天前相比">七日涨跌</th>
+        <th class="num" data-column="profit" data-order="profit"><div class="profit-head"><span>总盈亏</span>
+          <div class="chart-switch" id="profit-switch" role="group" aria-label="总盈亏价格来源">
+            <button type="button" data-source="low" aria-pressed="true">万宝楼</button>
+            <button type="button" data-source="average" aria-pressed="false">爱剑三</button>
+          </div>
+        </div></th></tr></thead><tbody></tbody>
     </table></div>
   </section>
   <section class="panel hidden research" id="panel-events">
@@ -276,7 +311,7 @@
         <h3>价格预警</h3>
         <div id="rules"></div>
         <form id="new-rule">
-          <select class="select" name="field" aria-label="价格类型"><option value="low">最低挂牌价</option><option value="average">爱剑三 30 日参考均价</option></select>
+          <select class="select" name="field" aria-label="价格类型"><option value="low">在售最低</option><option value="average">参考均价</option></select>
           <select class="select" name="compare" aria-label="比较方式"><option value="lt">低于</option><option value="gt">高于</option></select>
           <input class="input" name="threshold" aria-label="预警价格" type="number" required step=".01" min=".01" placeholder="价格（元）">
           <button class="btn btn-primary">添加条件</button>
@@ -369,7 +404,7 @@
   <div class="modal-box">
     <div class="modal-head"><span id="acc-title">新增账号</span><button class="close" aria-label="关闭" data-close="modal-account">×</button></div>
     <div class="modal-body form">
-      <label>账号ID <input type="text" id="acc-id" placeholder="输入账号 ID"></label>
+      <label>账号ID <span class="account-field"><input type="text" id="acc-id" autocomplete="off" spellcheck="false" placeholder="输入账号 ID"><span aria-hidden="true">**********</span></span></label>
       <label>大区
         <select id="acc-zone" class="select"></select>
       </label>

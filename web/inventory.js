@@ -1,3 +1,4 @@
+import { accountLabel, accountText, markAccountQuery } from './privacy.js';
 import { $, state, esc, fmt, toast, showEmpty, setActions, loadSettings, api } from './common.js';
 import { serverLabel } from './server-tags.js';
 import { paginate } from './pagination.js';
@@ -67,6 +68,7 @@ async function loadInventory() {
 
 function renderInventory(restore = false) {
   const kw = $('inv-search').value.trim().toLowerCase();
+  markAccountQuery($('inv-search'),kw,inventoryRows);
   const accFlt = $('inv-account').value;
   const srvFlt = $('inv-server').value;
   // 始终取 道具+服务器+账号 全粒度，分类只做筛选
@@ -114,13 +116,13 @@ function renderRows(matched, filtered, selected) {
     if (selected && selected.item === r.item && selected.server === server &&
         selected.accountId === tr.dataset.accountId && selected.account === account) restore = tr;
     tr.innerHTML = `
-      <td>${itemLabel(r.item, account, server)}</td>
+      <td class="wrap-value">${itemLabel(r.item, account, server)}</td>
       <td>${serverLabel(server)}</td>
-      <td>${esc(account || "未关联账号")}</td>
+      <td class="wrap-value">${accountLabel(account)}</td>
       <td class="num">${fmt(r.price)}</td>
       <td class="num">${fmt(r.remain_cost)}</td>
       <td class="num">${fmtq(r.remain)}</td>
-      <td>${esc(r.remark || '')}</td>`;
+      <td class="wrap-value">${esc(r.remark || '')}</td>`;
     tr.addEventListener('click', () => {
       tbody.querySelector('tr.selected')?.classList.remove('selected');
       tr.classList.add('selected');
@@ -147,7 +149,7 @@ function populateInvFilters() {
   const curAcc = accs.includes($('inv-account').value) ? $('inv-account').value : '';
   const srvs = values(inventoryRows.filter(r => !curAcc || r.account === curAcc), 'label');
   $('inv-account').innerHTML = '<option value="">全部账号</option>' +
-    accs.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    accs.map((v) => `<option value="${esc(v)}">${esc(accountText(v))}</option>`).join('');
   $('inv-account').value = accs.includes(curAcc) ? curAcc : '';
   $('inv-server').innerHTML = '<option value="">全部区服</option>' +
     srvs.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('');

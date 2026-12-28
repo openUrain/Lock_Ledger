@@ -1,3 +1,4 @@
+import { arrangeColumns } from './columns.js';
 // 分组、检索和排序先在完整结果上完成，表格每次最多绘制 100 行。
 const PAGE_SIZE = 100;
 const positions = new WeakMap();
@@ -40,13 +41,22 @@ export function paginate(id, rows, render, { key = '', reset = false } = {}) {
     pager.setAttribute('aria-controls', id);
     wrap.after(pager);
   }
+  // 排序或切换价格来源会复用同一批数据对象。只给仍在当前页的记录做位移动画。
+  const sortable = table.querySelector('th[data-order]');
+  let before;
+  if (sortable && changed && old.page === 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    before = new Map(old.visible.map((r,i) => [r, table.tBodies[0].rows[i]?.getBoundingClientRect().top]));
+  }
   const context = { pager, key, page: 1 };
   positions.set(table, context);
 
   function draw(index, move = false) {
     const page = context.page = Math.min(Math.max(index, 1), count);
     const start = (page - 1) * PAGE_SIZE;
-    render(rows.slice(start, start + PAGE_SIZE));
+    const visible = rows.slice(start, start + PAGE_SIZE);
+    if (sortable) context.visible = visible;
+    render(visible);
+    arrangeColumns(table);
     pager.hidden = count <= 1;
     pager.replaceChildren();
     if (!pager.hidden) {
@@ -87,6 +97,19 @@ export function paginate(id, rows, render, { key = '', reset = false } = {}) {
   };
   if (changed || reset) wrap.scrollTop = 0;
   draw(changed || reset ? 1 : old?.page || 1);
+  if (before) {
+    context.visible.forEach((record,i) => {
+      const top = before.get(record);
+      if (top == null) return;
+      const row = table.tBodies[0].rows[i];
+      const offset = top - row.getBoundingClientRect().top;
+      if (Math.abs(offset) < 1) return;
+      const dy = Math.max(-64,Math.min(64,offset));
+      row.animate([{transform:`translateY(${dy}px)`,opacity:.15},{transform:'none',opacity:1}],
+        {duration:210,easing:'cubic-bezier(.2,.8,.2,1)'});
+    });
+    before = null;
+  }
   if (changed && !reset && table.getClientRects().length && !table.closest('dialog')) {
     window.scrollTo(0, 0);
   }

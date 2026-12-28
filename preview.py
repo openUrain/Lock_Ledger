@@ -22,7 +22,13 @@ def sample(path):
             return
         from transactions import save_buy, plan_sale, record_sale
         accounts = [('青禾','梦江南'),('月白','长安城'),('照夜','蝶恋花')]
-        ids = [db.save_account(conn, role, '电信区', server, role, '') for role, server in accounts]
+        ids = []
+        for role, server in accounts:
+            ids.append(db.save_account(conn, role, '电信区', server, role, ''))
+            if role == '青禾':
+                db.save_account(conn, role, '双线区', '天鹅坪', '青禾听雨', '')
+            elif role == '月白':
+                db.save_account(conn, role, '电信区', '唯我独尊', '月白如霜', '')
         for server, color in zip(accounts, ('sky','rose','jade')):
             conn.execute('INSERT INTO server_tags(server,color) VALUES(?,?)', (server[1], color))
 
@@ -33,7 +39,7 @@ def sample(path):
             save_buy(conn, ids[index], name, price, qty, accounts[index][1], day(age), '预览示例')
 
         def sell(index, name, price, qty, age, fee=0):
-            plan = plan_sale(conn, ids[index], name, accounts[index][1], price, qty, fee)
+            plan = plan_sale(conn, ids[index], name, accounts[index][1], price, qty, fee, day(age))
             record_sale(conn, plan, day(age), '预览示例')
 
         for age, price in [(84,370), (57,498), (34,445), (21,550), (15,479), (12,608),

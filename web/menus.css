@@ -100,3 +100,48 @@ body:not(.light) [data-tone="gray"] { --wash: #393d44; --ink: #ebecf3; }
   border-width: 0 2px 2px 0;
   transform: translateY(-1px) rotate(45deg);
 }
+
+
+/* 区服名预留四个汉字和标签内边距，星标靠右对齐，短名称的底色仍随文字收缩。 */
+.account-server {
+  display: inline-grid; vertical-align: middle; align-items: center;
+  grid-template-columns: minmax(calc(4em + 8px), max-content) 27px;
+  column-gap: 24px;
+}
+.account-server .server-tag { justify-self: start; }
+
+.server-star {
+  display: inline-grid; place-items: center; position: relative; vertical-align: middle;
+  width: 27px; height: 27px; justify-self: end; border: 0; padding: 0;
+  background: transparent; color: var(--muted); border-radius: 50%; cursor: pointer;
+}
+.server-star svg {
+  width: 17px; height: 17px; fill: transparent; stroke: currentColor; stroke-width: 1.75;
+  stroke-linejoin: round; overflow: visible; pointer-events: none;
+}
+.server-star[aria-pressed=true] { color: #ffca55; cursor: default; }
+.light .server-star[aria-pressed=true] { color: #ba780a; }
+.server-star[aria-pressed=true] svg { fill: #ffc443; }
+.server-star[aria-pressed=false]:hover { color: var(--gold); background: #fbb83124; }
+.server-star[aria-pressed=false]:hover svg { fill: #ffc44342; }
+@media (prefers-reduced-motion: no-preference) {
+  .server-star { transition: color .18s, background-color .18s; }
+  .server-star svg { transition: transform .16s, fill .18s; }
+  .server-star[aria-pressed=false]:hover svg { transform: scale(1.12); }
+  .server-star[aria-pressed=false]:active svg { transform: scale(.84); }
+  .server-star.just-chosen svg { animation: star-set .42s cubic-bezier(.2,.75,.25,1); }
+  .server-star.just-chosen::after {
+    content: ""; position: absolute; inset: 4px; border-radius: 50%; border: 2px solid #ffbd39;
+    opacity: 0; pointer-events: none; animation: star-ring .4s ease-out;
+  }
+}
+@keyframes star-set {
+  0% { transform: scale(.72) rotate(-22deg); }
+  45% { transform: scale(1.31) rotate(9deg); }
+  75% { transform: scale(.94) rotate(-3deg); }
+  100% { transform: none; }
+}
+@keyframes star-ring {
+  0% { opacity: .85; transform: scale(.6); }
+  100% { opacity: 0; transform: scale(1.75); }
+}

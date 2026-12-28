@@ -2,6 +2,8 @@
 from datetime import date, timedelta
 import db
 
+WINDOW = {'day': 30, 'week': 12, 'month': 12, 'quarter': 8}
+
 
 def bounds(period, day):
     if period == 'day':
@@ -17,40 +19,44 @@ def bounds(period, day):
     return start, date(start.year + year, month + 1, 1)
 
 
-def earnings(period, anchor=None):
+def earnings(period, anchor=None, size=None):
     today = date.today()
     day = date.fromisoformat(anchor) if anchor else today
     start, stop = bounds(period, day)
     if start > today:
         raise ValueError('无法查看未来周期。')
-    step = 'month' if period == 'quarter' else 'day'
-    points = {}
-    cursor = start
-    while cursor < stop:
-        points[cursor.isoformat()] = 0
-        cursor = bounds(step, cursor)[1]
+    # 右端是所选自然周期。没有卖出的周期收益为 0，不沿用前一期收益。
+    size = WINDOW[period] if size is None else size
+    if type(size) is not int or not 4 <= size <= 120:
+        raise ValueError('请选择 4 到 120 个周期。')
+    starts = [start]
+    while len(starts) < size and starts[-1] > date.min:
+        starts.append(bounds(period, starts[-1] - timedelta(days=1))[0])
+    points = {d.isoformat(): 0 for d in reversed(starts)}
     span = start.isoformat(), stop.isoformat()
     with db.transaction(write=False) as conn:
         buys = conn.execute("""
             SELECT COUNT(*), COALESCE(SUM(amount(price,qty)),0), COALESCE(SUM(qty),0)
-            FROM buys WHERE buy_date >= ? AND buy_date < ?
+            FROM buys WHERE qty > 0 AND buy_date >= ? AND buy_date < ?
         """, span).fetchone()
         # 在累计成本分摊后才筛选日期，跨周期卖出仍与原流水逐分一致。
         sales = conn.execute(db.SALE_ENTRIES + """
-            SELECT sale_date, COUNT(*), SUM(gross_cents), SUM(qty), SUM(fee_cents),
+            SELECT trade_day, COUNT(*), SUM(gross_cents), SUM(qty), SUM(fee_cents),
                    SUM(gross_cents-fee_cents-cost_cents)
-            FROM entries WHERE sale_date >= ? AND sale_date < ? GROUP BY sale_date
-        """, span).fetchall()
+            FROM entries WHERE trade_day >= ? AND trade_day < ? GROUP BY trade_day
+        """, (starts[-1].isoformat(), span[1])).fetchall()
     for sold, _, _, _, _, profit in sales:
-        key = sold[:7] + '-01' if step == 'month' else sold[:10]
-        if key in points:
-            points[key] += profit
-    return dict(start=span[0], end=(stop - timedelta(days=1)).isoformat(),
-                previous=(start - timedelta(days=1)).isoformat() if start.year > 1 else None,
-                next=span[1] if stop <= today else None, points=points, profit=sum(points.values()),
-                bought=buys[1], buyQty=buys[2], sold=sum(s[2] for s in sales),
-                sellQty=sum(s[3] for s in sales), fee=sum(s[4] for s in sales),
-                count=buys[0] + sum(s[1] for s in sales))
+        bucket, _ = bounds(period, date.fromisoformat(sold[:10]))
+        points[bucket.isoformat()] += profit
+    # 顶部仍只汇总所选周期，使用同一批已分摊成本的流水。
+    selected = [row for row in sales if row[0] >= span[0]]
+    return dict(today=today.isoformat(), latest=bounds(period, today)[0].isoformat(),
+                start=span[0], end=(stop - timedelta(days=1)).isoformat(),
+                previous=(start - timedelta(days=1)).isoformat() if start > date.min else None,
+                next=span[1] if stop <= today else None, points=points, profit=points[span[0]],
+                bought=buys[1], buyQty=buys[2], sold=sum(s[2] for s in selected),
+                sellQty=sum(s[3] for s in selected), fee=sum(s[4] for s in selected),
+                count=buys[0] + sum(s[1] for s in selected))
 
 
 def positions(resolve):
@@ -75,17 +81,31 @@ def positions(resolve):
 
 def valuations(groups, quotes):
     totals = dict(qty=sum(g['qty'] for g in groups), cost=sum(g['cost'] for g in groups))
+    totals['verifiedQty'] = sum(g['qty'] for g in groups if quotes.get(g['key'],{}).get('checkState')=='已核验'
+                                and quotes.get(g['key'],{}).get('low'))
     for field in ('low', 'average'):
         value = covered = cost = 0
         times = []
         for group in groups:
             quote = quotes.get(group['key'], {})
             rate = quote.get(field)
+            if field == 'low':
+                group['unitCost'] = (group['cost'] + group['qty'] // 2) // group['qty']
+                group['netLow'] = None if rate is None else rate - (rate * 5 + 50) // 100
+                group['reference'] = quote.get('average')
+                group.update({k:quote.get(k) for k in ('checkState','verifiedTime','snapshot','samples',
+                             'referenceDays','referenceTime','referenceLimited','staleReference')})
             instant = quote.get('quoted' if field == 'low' else 'referenceTime')
             if rate is not None and instant:
                 times.append(instant)
             for row in [*group['batches'], group]:
                 row[field] = None if rate is None else row['qty'] * rate
+                if field == 'low' and rate is not None:
+                    # 与卖出相同，按每批总金额扣费到分，避免单价舍入误差随数量放大。
+                    if row is group:
+                        row[field] = sum(b[field] for b in group['batches'])
+                    else:
+                        row[field] -= (row[field] * 5 + 50) // 100
             if rate is not None:
                 value += group[field]
                 cost += group['cost']
