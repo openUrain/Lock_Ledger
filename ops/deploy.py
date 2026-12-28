@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WHEEL = 'waitress-3.0.2-py3-none-any.whl'
 SHA = 'c56d67fd6e87c2ee598b76abdd4e96cfad1f24cacdea5078d382b1f9d7b5ed2e'
 FILES = ('quotes.py','daily_market.py','gateway.py','sources.py','public_catalog.py','collector.py','catalog/seed.json',
-         'catalog/preview.json','catalog/publicity.json','ops/lock-ledger.service')
+         'catalog/preview.json','catalog/publicity.json','ops/lock-ledger.service','ops/readiness.py')
 INSTALL = r"""
 set -eu
 base=/opt/lock-ledger
@@ -33,32 +33,26 @@ if [ ! -d "$dest" ]; then
  mv "$stage" "$dest"
 fi
 previous=$(readlink "$base/current" || true)
+cd "$dest"
+sha256sum --quiet --check checksums
+prior=$(/usr/bin/python3 -B ops/readiness.py baseline "$previous")
 if [ "$previous" = "$dest" ] && systemctl is-active --quiet lock-ledger; then echo unchanged; exit 0; fi
 activate(){
- ln -sfn "$1" "$base/next"
- mv -Tf "$base/next" "$base/current"
- install -m 644 "$1/ops/lock-ledger.service" "$unit"
- systemctl daemon-reload
+ ln -sfn "$1" "$base/next" &&
+ mv -Tf "$base/next" "$base/current" &&
+ install -m 644 "$1/ops/lock-ledger.service" "$unit" &&
+ systemctl daemon-reload &&
  systemctl restart lock-ledger
 }
-activate "$dest"
 start=$(date +%s)
-ready=0
-while [ "$(date +%s)" -lt "$((start + 75))" ]; do
- sleep 1
- if systemctl is-active --quiet lock-ledger &&
-    curl -fs --max-time 2 http://127.0.0.1:18764/healthz >/dev/null &&
-    curl -fs --max-time 4 -H 'Content-Type: application/json' -d '{"op":"summary"}' http://127.0.0.1:18764/api/v1/query |
-    /usr/bin/python3 -B -c 'import json,sys; d=json.load(sys.stdin)["data"]; assert d["coverage"]["total"]>1000 and d["dailyVersions"]'; then
-    ready=1
-    echo "readySeconds=$(($(date +%s)-start))"
-    break
+if ! activate "$dest" || ! /usr/bin/python3 -B ops/readiness.py check "$prior"; then
+ if [ -n "$previous" ]; then
+   activate "$previous"
+   echo "rollback=$previous"
  fi
-done
-if [ "$ready" != 1 ]; then
- if [ -n "$previous" ]; then activate "$previous"; fi
  exit 13
 fi
+echo "readySeconds=$(($(date +%s)-start))"
 systemctl enable lock-ledger
 echo "active=$dest previous=$previous"
 """
@@ -93,7 +87,7 @@ def deploy(wheel_path=None, board_path=None):
     import shlex
     cmd='sudo -n /bin/sh -c '+shlex.quote(INSTALL)+' sh '+release
     subprocess.run(['ssh','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','ovh',cmd],
-                   input=payload.getvalue(),check=True,timeout=180)
+                   input=payload.getvalue(),check=True,timeout=3900)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()

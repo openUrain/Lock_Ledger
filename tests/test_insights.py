@@ -206,7 +206,8 @@ class MarketTests(LedgerCase):
         db.add_buy(self.c,'金发·璨月蝶心',200,1,'长安城','2025-12-21')
         self.buy(self.b,2,300,name='私人外观')
         db.sell_fifo('狐金','梦江南',130,1,'2026-01-04',.05,account_id=self.a)
-        self.m.store({self.key:dict(low=18000,average=14500,referenceTime=int(time.time()))})
+        self.m.store({self.key:dict(low=18000,count=1,quoted=int(time.time()),provider='万宝楼',
+                                   average=14500,referenceTime=int(time.time()))})
         r = self.m.view('holdings')
         self.assertEqual(r['totals']['cost'],105000)
         self.assertEqual(r['totals']['low'],dict(covered=3,cost=45000,value=51300))
@@ -220,7 +221,9 @@ class MarketTests(LedgerCase):
     def test_tax_rounded_per_batch_not_per_unit(self):
         self.buy(self.a,3,5,name='狐金')
         self.buy(self.b,1,6,name='狐金')
-        self.m.store({self.key:dict(low=1010,average=950,referenceTime=int(time.time()))})
+        self.m.store({self.key:dict(low=1010,count=1,quoted=int(time.time()),provider='万宝楼',
+                                   average=950,referenceTime=int(time.time()),samples=1,
+                                   referenceComplete=True,referenceDays=1,referencePages=1)})
         data = self.m.view('holdings')
         row = data['rows'][0]
         self.assertEqual((row['unitCost'],row['netLow'],row['reference']),(525,959,950))
@@ -232,20 +235,23 @@ class MarketTests(LedgerCase):
         self.change('favorite',enabled=True)
         self.change('add',field='low',compare='lt',threshold=300)
         self.change('add',field='average',compare='gt',threshold=500)
-        for price in [300,299,290,None,280,300,299]:
-            self.m.store({self.key:dict(low=price*100 if price else None,count=int(bool(price)),provider='万宝楼',average=55500,samples=1,quoted=int(time.time()),referenceTime=int(time.time()))})
-        self.assertEqual(self.m.status()['unread'],3)
+        for i,price in enumerate([300,299,290,None,280,300,299]):
+            self.m.store({self.key:dict(low=price*100 if price else None,count=int(bool(price)),provider='万宝楼',
+                average=55500,samples=1,quoted=int(time.time())-6+i,referenceTime=int(time.time()),
+                referenceComplete=True,referenceDays=1,referencePages=1)})
+        # 均价一次，低价首次、售罄后重上架、再次越线各一次。
+        self.assertEqual(self.m.status()['unread'],4)
         self.change('enable',id=1,enabled=False)
         for price in [40000,28000]:
             self.m.store({self.key:dict(low=price)})
-        self.assertEqual(self.m.status()['unread'],3)
+        self.assertEqual(self.m.status()['unread'],4)
         self.change('favorite',enabled=False)
         self.assertEqual(self.m.view('watch')['rows'],[])
         self.assertEqual(self.m.conn.execute('SELECT count(*) FROM rules').fetchone()[0],0)
         m2 = Market(db.BASE_DIR)
         self.addCleanup(m2.conn.close)
-        self.assertEqual(len(m2.view('events')),3)
-        m2.change(dict(action='seen',id=3))
+        self.assertEqual(len(m2.view('events')),4)
+        m2.change(dict(action='seen',id=m2.status()['latest']))
         self.assertEqual(m2.status()['unread'],0)
 
     def test_catalog_preserves_existing_names_icons_and_watch(self):
@@ -470,6 +476,10 @@ class Sources(LedgerCase):
                     for x in (rows[:10],rows[10:])]
         with patch.object(service,'read',side_effect=pages()):
             self.assertEqual(service.listing('A', details=True)['prices'], list(range(100,111)))
+        for uid in ('9',None,''):
+            rows[-1] = dict(rows[9],consignment_id=uid)
+            with patch.object(service,'read',side_effect=pages()), self.assertRaises(Unavailable):
+                service.listing('A',details=True)
         rows[-1] = rows[0]
         with patch.object(service,'read',side_effect=pages()):
             with self.assertRaises(Unavailable):

@@ -15,7 +15,7 @@ import daily_market
 from daily_market import beijing_day
 import insights
 from quotes import (merge, snapshot_quote, reference_day, collapsed, check_state, verified, conflict,
-                    reference_info, current_quote, trusted_time, consistent, valid_sale)
+                    reference_info, reference_state, current_quote, trusted_time, consistent, valid_sale)
 import item_art
 from sources import PublicFeed, Unavailable, cents
 
@@ -143,7 +143,8 @@ class Market:
             if self.expiries and min(self.expiries)<=now:
                 self.expiries = {t for t in self.expiries if t>now}
                 self.expiry_revision += 1
-            return dict(expiryRevision=self.expiry_revision,artRevision=self.art_revision,jobs=jobs, referenceDay=reference_day(stamp()), version=self.version, count=len(self.items), iconCount=self.icon_count,
+            return dict(verifyWaiting=len(self.verify_since),verifyOldest=min(self.verify_since.values(),default=None),
+                        expiryRevision=self.expiry_revision,artRevision=self.art_revision,jobs=jobs, referenceDay=reference_day(stamp()), version=self.version, count=len(self.items), iconCount=self.icon_count,
                         revision=self.rev, marketDay=today, historyDays=len(daily_market.versions(self.conn,today)),
                         unread=unread[0], latest=unread[1], busy=bool(self.running))
 
@@ -328,7 +329,8 @@ class Market:
             for q in quotes.values():
                 reference_info(q)
                 current_quote(q,now,self.expiries)
-                if q.get('referenceTime') and not reference_day(now)<=q['referenceTime']<=now+60:
+                q['referenceState'] = reference_state(q,now)
+                if q['referenceState']=='expired':
                     q['staleReference'] = True
             if page=='holdings':
                 self.add_changes(groups,quotes)
@@ -405,8 +407,7 @@ class Market:
                     if rule['active']:
                         self.conn.execute('UPDATE rules SET active=0 WHERE id=?',(rule['id'],))
                     continue
-            if rule['field']=='average' and (not reference_day(ts)<=quote.get('referenceTime',0)<=ts+60
-                    or quote.get('referenceLimited') or quote.get('referenceFailed') or quote.get('samples')==0):
+            if rule['field']=='average' and (quote.get('referenceFailed') or reference_state(quote,ts)!='priced'):
                 continue
             price = quote.get(rule['field'])
             if price is None:
@@ -450,6 +451,9 @@ class Market:
         except (OSError,Unavailable) as exc:
             if '400' in str(exc):
                 self.verify_supported = False
+                with self.lock:
+                    self.verify_queue.clear()
+                    self.verify_since.clear()
                 return {}
             rows = {}
         with self.lock:
@@ -461,15 +465,18 @@ class Market:
                     self.verify_counts['accepted'] += 1
                 if verified(q):
                     self.store({key:q})
-                self.verify_since.pop(key,None)
                 if (state in ('complete','empty') or row.get('failed')==['公示']) and check_state(q,now)=='已核验':
                     self.verify_counts['completed'] += 1
+                    self.verify_since.pop(key,None)
                     self.verify_queue.pop(key,None)
                     self.verify_after.pop(key,None)
                 elif state!='invalid':
                     self.verify_queue[key] = max(priority[key],self.verify_queue.get(key,0))
-                    self.verify_since[key] = now
+                    self.verify_counts[state] += 1
+                    self.verify_since.setdefault(key,now)
                     self.verify_after[key] = now + (15 if state in ('running','queued') else 60)
+                else:
+                    self.verify_since.pop(key,None)
         return dict(checked=len(batch),counts=dict(self.verify_counts))
 
     def store(self, changes, *, alerts=True, snapshot=None):
@@ -487,6 +494,8 @@ class Market:
             now = stamp()
             for key,fields in changes.items():
                 key = self.redirects.get(key,key)
+                if 'referenceEvidence' in fields:
+                    fields = reference_info(fields.copy())
                 old = prior.get(key,{})
                 quote = merge(old,fields,now)
                 if all(quote.get(f)==v for f,v in fields.items()):
@@ -743,7 +752,9 @@ class Market:
         with self.lock:
             quotes = self.quotes(keys)
         now = stamp()
-        missing = [k for k in dict.fromkeys(keys) if quotes.get(k,{}).get('referenceTime',0)<reference_day(now)]
+        missing = [k for k in dict.fromkeys(keys) if
+                   reference_state(quotes.get(k,{}),now) in ('missing','expired','review')
+                   or quotes[k].get('referenceFailed')]
         if summary.get('verifySupported'):
             self.verify_supported = True
             with self.lock:

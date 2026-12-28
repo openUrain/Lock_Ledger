@@ -1,11 +1,13 @@
 """桌面与采集端共用的观测时效、字段合并和快照保护。"""
 import time
+from datetime import date, timedelta
 from daily_market import beijing_day
 
 GROUPS = {
     'quoted': ('low','count','provider','quoted','checkedFrom'),
     'noticeTime': ('noticeCount','noticeSource','noticeTime','noticeEnd'),
-    'referenceTime': ('average','samples','high','bottom','trend','referenceTime','referenceDays','referenceLimited','referencePages','referenceFailed'),
+    'referenceTime': ('average','samples','high','bottom','trend','referenceTime','referenceDays',
+                      'referenceLimited','referencePages','referenceFailed','referenceComplete','referenceChecked'),
     'listingTime': ('prices','listingTime'),
 }
 
@@ -109,14 +111,75 @@ def current_quote(q, now, expiries):
         q.pop('prices',None)
 
 
+def complete_pages(q):
+    """从原始分页证据判定，只有页数、均价或当期时间均不构成覆盖证明。"""
+    proof,trend = q.get('referenceEvidence'),q.get('trend')
+    if (not isinstance(proof,list) or not proof or len(proof)>100 or
+            q.get('referencePages',len(proof))!=len(proof) or q.get('referenceLimited')
+            or not isinstance(trend,list) or len(trend)!=30 or not q.get('referenceTime')):
+        return False
+    samples = raw = 0
+    for i,p in enumerate(proof,1):
+        if not isinstance(p,dict) or any(type(p.get(k)) is not int for k in
+                                       ('raw','identified','added','samples','retries')):
+            return False
+        if (not 0<=p['samples']<=p['raw']<=100 or p['raw']!=p['identified'] or
+                p['added']!=p['identified'] or p['retries'] not in (0,1) or
+                i<len(proof) and p['raw']!=100 or p.get('page',i)!=i):
+            return False
+        samples += p['samples']
+        raw += p['raw']
+    end = date(1970,1,1)+timedelta(days=beijing_day(q['referenceTime']))
+    start = end-timedelta(days=30)
+    total = q.get('referenceTotal')
+    if total is None:
+        # 旧分页只能从确实读到的尾页确认结束。
+        if proof[-1]['raw']==100:
+            return False
+    elif (type(total) is not int or total<raw or
+            (total>raw and (not q.get('referenceOldest') or q['referenceOldest']>=start.isoformat()))):
+        return False
+    if any(not isinstance(r,dict) or r.get('day')!=(start+timedelta(days=i)).isoformat() or
+           type(r.get('samples')) is not int or r['samples']<0 or
+           (r['samples'] and (r.get('sourceDay')!=r['day'] or type(r.get('price')) is not int or r['price']<=0))
+           for i,r in enumerate(trend)):
+        return False
+    return (samples==q.get('samples')==sum(r['samples'] for r in trend)
+            and sum(bool(r['samples']) for r in trend)==q.get('referenceDays'))
+
+
 def reference_info(q):
     trend = q.get('trend')
     if isinstance(trend,list) and len(trend)==30 and all(isinstance(x,dict) for x in trend):
-        q['referenceDays'] = sum(bool(r.get('samples')) for r in trend)
-        if (sum(r.get('samples',0) for r in trend)!=q.get('samples')
+        days = sum(bool(r.get('samples')) for r in trend)
+        if (days!=q.get('referenceDays',days) or sum(r.get('samples',0) for r in trend)!=q.get('samples')
                 or q.get('samples',0)>=300 and not trend[0].get('sourceDay')):
             q['referenceLimited'] = True
+        q['referenceDays'] = days
+    if 'referenceEvidence' in q:
+        q['referenceChecked'] = True
+        q['referenceComplete'] = complete_pages(q)
     return q
+
+
+def reference_state(q, now):
+    t = q.get('referenceTime')
+    if not t:
+        return 'missing'
+    if not trusted_time(t,now) or t<reference_day(now):
+        return 'expired'
+    if q.get('referenceLimited'):
+        return 'limited'
+    if (q.get('referenceComplete') is not True or type(q.get('samples')) is not int
+            or q['samples']<0 or type(q.get('referencePages')) is not int or q['referencePages']<=0
+            or type(q.get('referenceDays')) is not int or not 0<=q['referenceDays']<=min(30,q['samples'])
+            or q['samples']>q['referencePages']*100):
+        return 'review'
+    if not q['samples'] and q.get('average') is None:
+        return 'empty'
+    if q['referenceDays'] and type(q.get('average')) is int and q['average']>0:
+        return 'priced'
+    return 'review'
 
 
 def rank(q, field):
@@ -147,10 +210,11 @@ def merge(old, incoming, now=None):
                 q.pop('verifiedTime',None)
     snap = incoming.get('snapshot')
     previous = q.get('snapshot',{})
-    if previous and not trusted_time(previous.get('upstream') or previous.get('start'),now):
+    if previous and not (trusted_time(previous.get('start'),now)
+                         and trusted_time(previous.get('upstream') or previous['start'],now)):
         q.pop('snapshot')
         previous = {}
-    if snap and not trusted_time(snap.get('upstream') or snap.get('start'),now):
+    if snap and not (trusted_time(snap.get('start'),now) and trusted_time(snap.get('upstream') or snap['start'],now)):
         snap = None
     if snap and snap['start']>=previous.get('start',0):
         if not (snap.get('upstream') and snap['upstream']<(previous.get('upstream') or 0)):
@@ -163,6 +227,9 @@ def merge(old, incoming, now=None):
         if field=='quoted' and t:
             # 只有本地抓取时间的快照不是新直查。冲突候选保存在 snapshot，禁止先改正式价。
             if verified(q) and not verified(incoming):
+                continue
+            if (verified(q)==t==verified(incoming) and not consistent(q,incoming)
+                    and rank(incoming,field)<=rank(q,field)):
                 continue
             if snap and not verified(incoming) and (snap!=q.get('snapshot') or snap.get('missing') and last):
                 continue

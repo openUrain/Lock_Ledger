@@ -178,6 +178,7 @@ class PublicFeed:
         params = {'goods_type': 3, 'filter[state]': 2, 'filter[role_appearance]': name,
                   'sort[price]': 1, 'size': 10}
         offers = {}
+        last_price = 0
         for page in range(1, 1001):
             data = self.read(WBL, dict(params, page=page))
             if page == 1:
@@ -194,15 +195,25 @@ class PublicFeed:
                         or row['remain_unit_count'] != 1 or type(row['single_unit_price']) is not int
                         or row['single_unit_price'] <= 0):
                     raise Unavailable('挂牌名称或状态不符')
-                if (row['consignment_id'] in offers or
-                        offers and row['single_unit_price']<next(reversed(offers.values()))):
-                    raise Unavailable('在售排序或寄售编号异常')
-                offers[row['consignment_id']] = row['single_unit_price']
-            if not details or page >= int(data['total_page']):
+                if row['single_unit_price']<last_price:
+                    raise Unavailable('在售排序异常')
+                last_price = row['single_unit_price']
+                uid = row.get('consignment_id')
+                if type(uid) not in (str,int) or not str(uid).strip() or type(uid) is int and uid<0:
+                    if details:
+                        raise Unavailable('缺少可靠寄售编号')
+                    continue
+                uid = str(uid).strip()
+                if uid in offers:
+                    raise Unavailable('寄售编号重复')
+                offers[uid] = row['single_unit_price']
+            if not details:
+                return dict(low=data['list'][0]['single_unit_price'],count=total,prices=[])
+            if page >= int(data['total_page']):
                 break
-        if details and len(offers) != total:
+        if len(offers) != total:
             raise Unavailable('在售列表发生变化，请重新刷新')
-        return dict(low=min(offers.values()), count=total, prices=sorted(offers.values()) if details else [])
+        return dict(low=min(offers.values()), count=total, prices=sorted(offers.values()))
 
     def reference(self, name):
         """独立的第三方 W 类样本。只取中国时区最近 30 个完整自然日。"""
@@ -225,18 +236,19 @@ class PublicFeed:
                         or int(data['pages']) not in ({pages} if total else {0,1})
                         or len(records) != min(100,total-(page-1)*100)):
                     raise Unavailable('历史记录分页异常')
-                ids = [str(r['recordId']) for r in records if r.get('recordId') not in (None,'')]
+                ids = [str(r['recordId']).strip() for r in records
+                       if type(r.get('recordId')) in (str,int) and str(r['recordId']).strip()]
                 added = len(set(ids)-seen)
                 if not ids or (added and len(ids)-added<=max(2,len(ids)//20)):
                     break
             else:
                 raise Unavailable(f'历史记录重叠，页 {page} 原始 {len(records)} 编号 {len(ids)} 新增 {added}')
-            proof = dict(raw=len(records),identified=len(ids),added=added,samples=0,retries=attempt)
+            proof = dict(page=page,raw=len(records),identified=len(ids),added=added,samples=0,retries=attempt)
             evidence.append(proof)
             for row in records:
                 uid = row.get('recordId')
-                if uid is not None and uid != '':
-                    uid = str(uid)
+                if type(uid) in (str,int) and str(uid).strip():
+                    uid = str(uid).strip()
                     if uid in seen:
                         continue
                     seen.add(uid)
@@ -260,7 +272,9 @@ class PublicFeed:
             raise Unavailable('历史记录过多')
         result = price_history(daily, end)
         # 实测热门品仅返回最近 300 条，未到窗口首日时不推断更早日期没有记录。
-        result.update(referenceEvidence=evidence,referencePages=page, referenceLimited=bool(total>=300 and last and last>start))
+        result.update(referenceEvidence=evidence,referencePages=page,referenceTotal=total,
+                      referenceOldest=last.isoformat() if last else None,
+                      referenceLimited=bool(total>=300 and last and last>=start))
         return result
 
     def confirm_collapse(self, publicity, audit, vanished):

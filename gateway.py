@@ -7,7 +7,8 @@ import logging
 import queue
 import re
 from collections import Counter
-from quotes import merge, snapshot_quote, check_state, conflict
+from quotes import (merge, snapshot_quote, snapshot_value, check_state, conflict, reference_state,
+                    consistent, verified)
 
 PUBLIC_ID = re.compile(r"(?:[a-z]{2,24}_[0-9]{1,18}|listed_[0-9a-f]{24})")
 import threading
@@ -91,42 +92,83 @@ class Gateway:
         self.active = set()
         self.counts = Counter()
         self.since = {}
+        self.candidates = {}
+        self.attempts = Counter()
         self.longest_wait = 0
         self.workers = []
         self.c.queue_stats = self.stats
         if workers:
             self.c.sample_quotes = self.sample_quotes
+            self.c.refill = self.refill
+            if self.c.health['market'].get('success'):
+                self.sample_quotes(self.c.boards['market']['started'])
         for _ in range(workers):
             thread = threading.Thread(target=self.work, daemon=True)
             self.workers.append(thread)
             thread.start()
 
     def sample_quotes(self, started):
-        # 只使用空闲容量。保留普通轮换，并在冲突和临期两组中按等待时间轮转。
-        if not self.tasks.empty():
-            return
+        # 每轮只建立一次候选表。等待从发现冲突的发布时间算起，跨轮保留。
         c = self.c
         board = c.boards['market']
-        keys = sorted({c.exact[n]['key'] for n in board['rows'] if n in c.exact})
-        selected = set()
-        if keys:
-            selected.add(keys[(started//3600)%len(keys)])
-        pending = []
+        rows = board['rows']
+        found, expiring = {}, []
         for key,q in c.singles.copy().items():
-            if key not in c.products or not q.get('quoted') or q['quoted']>=started:
+            if key not in c.products or not verified(q) or q['quoted']>=started:
                 continue
-            current = merge(q,snapshot_quote(c.products[key],board))
-            if conflict(current) or started-q['quoted']>=3000:
-                pending.append((not conflict(current),q['quoted'],key))
-        selected.update(k for _,_,k in sorted(pending)[:3])
-        for key in selected:
-            if c.singles.get(key,{}).get('quoted',0)<started:
+            value = snapshot_value(c.products[key],rows)
+            if not value and not q.get('count'):
+                continue  # 官方已确认售罄，快照也没有重新上架迹象
+            if not value or not consistent(q,value):
+                low = (value or {}).get('low')
+                delta = abs((q.get('low') or 0)-(low or 0))
+                found[key] = (0 if delta else 1,-delta)
+            elif started-q['quoted']>=3000:
+                expiring.append((q['quoted'],key))
+        ordinary = sorted({c.exact[n]['key'] for n in rows if n in c.exact}-found.keys())
+        if ordinary:
+            found[ordinary[(started//3600)%len(ordinary)]] = (-1,0)
+        for _,key in sorted(expiring)[:2]:
+            found.setdefault(key,(2,0))
+        with self.lock:
+            candidates = {}
+            for k,(group,delta) in found.items():
+                previous = self.candidates.get(k)
+                since = previous[0] if previous and previous[1] in (0,1) else board['finished']
+                candidates[k] = (since,group,delta,started)
+            self.counts['candidates'] += len(candidates.keys()-self.candidates.keys())
+            self.candidates = candidates
+            self.refill()
+
+    def refill(self):
+        with self.lock:
+            if not self.candidates:
+                return
+            now = int(time.time())
+            def priority(k):
+                since,group,delta,_ = self.candidates[k]
+                return (-1 if group==-1 else 0 if group==1 and now-since>=300 else group,
+                        since,delta,k)
+            for key in sorted(self.candidates,key=priority):
+                if key not in self.c.products or verified(self.c.singles.get(key,{}))>=self.candidates[key][3]:
+                    self.candidates.pop(key)
+                    continue
+                tag = ('verify',key)
+                if tag in self.inflight or ('detail',key) in self.inflight or self.after.get(tag,0)>time.monotonic():
+                    continue
+                if self.tasks.qsize()>=4:
+                    break
                 self.enqueue('verify',key,2)
 
     def stats(self):
         with self.lock:
             oldest = min((t for (op,_),t in self.since.items() if op=='verify'),default=None)
+            now = int(time.time())
+            waiting = [t for k,(t,*_) in self.candidates.items() if ('verify',k) not in self.inflight]
+            conflicts = [t for t,group,_,_ in self.candidates.values() if group in (0,1)]
             return dict(verifyWait=int(time.time())-oldest if oldest else None,longestWait=self.longest_wait,
+                        candidateCount=len(waiting),candidateWait=now-min(waiting) if waiting else None,
+                        conflicts=len(conflicts),oldestConflict=now-min(conflicts) if conflicts else None,
                         workers=sum(w.is_alive() for w in self.workers),counts=dict(self.counts),waiting=self.tasks.qsize(),active=len(self.active),
                         oldest=min(self.since.values(),default=None),
                         failures=[k for tag,k in self.failed if tag=='history' and k in self.c.products][:20])
@@ -137,6 +179,7 @@ class Gateway:
             op,key = tag
             with self.lock:
                 self.active.add(tag)
+                self.counts[op+'Accepted'] += 1
                 if op=='verify':
                     self.longest_wait = max(self.longest_wait,int(time.time())-self.since[tag])
             errors = []
@@ -146,7 +189,7 @@ class Gateway:
                 elif op == 'icon':
                     self.c.get_icon(key)
                 elif op == 'verify':
-                    errors = self.c.fetch(key, False, True)['failed']
+                    errors = self.c.fetch(key, False, True,verify_only=True)['failed']
                 else:
                     errors = self.c.fetch(key, True, True)['failed']
             except Exception as exc:
@@ -163,8 +206,12 @@ class Gateway:
                     self.counts[op+('Failed' if errors else 'Done')] += 1
                     if errors:
                         self.failed[tag] = errors
+                        self.attempts[tag] += 1
+                        self.after[tag] = time.monotonic()+min(900,30*2**min(self.attempts[tag]-1,5))
                     else:
                         self.failed.pop(tag,None)
+                        self.attempts.pop(tag,None)
+                    self.refill()
                 self.tasks.task_done()
 
     def enqueue(self, op, key, priority=0):
@@ -194,10 +241,16 @@ class Gateway:
             references = {k:dict(q,referenceFailed=True) if k in self.c.history_failures else q
                           for k,q in self.c.references.items() if k in self.c.products}
             missing = (self.c.history_failures.keys() & self.c.products.keys()) - references.keys()
+            now = int(time.time())
+            groups = Counter(reference_state(q,now) for q in references.values())
+            groups['missing'] += len(self.c.products)-len(references)
+            unavailable = sum(q.get('referenceFailed',False) and reference_state(q,now)=='priced'
+                              for q in references.values())
             return dict(references=references,failedReferences=sorted(missing),singles=self.c.summaries(),
                         verifySupported=True,dailyVersions=self.c.archive.versions(self.c.market_day()),
                         dailySources=self.c.archive.source_versions(self.c.market_day()),
-                        coverage=dict(total=len(self.c.products),
+                        coverage=dict(total=len(self.c.products),categories=dict(groups),
+                            eligible=groups['priced']-unavailable,
                             failed=len(self.c.products.keys() & self.c.history_failures.keys()),
                             current=sum(self.c.current_history(q) for q in references.values())))
 
@@ -254,14 +307,16 @@ class Gateway:
                     if op=='focus':
                         q.update(history)
             with self.lock:
-                # 只有用户手动核对旧版缺少分页证据的记录才重读当期样本。
-                inspect_old = (op=='history' and req.get('manual') and 'referencePages' not in history
-                               and time.time()-history.get('referenceTime',0)>=3600)
+                # 重点商品优先复核；已核查但覆盖受限的记录不在轮询中反复消耗配额。
+                inspect_old = (operation=='history' and
+                               (not history.get('referenceChecked') or req.get('manual') and not history.get('referenceComplete'))
+                               and time.time()-history.get('referenceTime',0)>=60)
                 if (operation=='history' and not history.get('referenceFailed') and c.current_history(history) and (op=='focus' or q)
                         and not inspect_old and tag not in self.inflight and tag not in self.failed):
                     state = 'complete' if history.get('samples') else 'empty'
                     self.failed.pop(tag,None)
-                elif operation=='verify' and check_state(q,int(time.time()))=='已核验':
+                elif operation=='verify' and check_state(q,int(time.time()))=='已核验' and not (
+                        req.get('manual') and time.time()-verified(q)>=10):
                     state = 'complete' if q.get('count') else 'empty'
                 elif operation=='detail' and tag not in self.inflight and tag not in self.failed and (
                         not conflict(q) and 'prices' in q and q.get('listingTime',0)>=time.time()-(60 if req.get('manual') else 3600)):

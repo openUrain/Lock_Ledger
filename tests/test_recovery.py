@@ -1,6 +1,7 @@
 """只使用临时目录和模拟上游，覆盖已发布观测的恢复链路。"""
 import json
 from io import BytesIO
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -11,10 +12,34 @@ import db
 from daily_market import beijing_day
 from gateway import Gateway
 from market import Market
+from sources import Unavailable, price_history
 from test_entries import LedgerCase
 from test_trust import KEY, NAME, direct
 
 NOW = 1798430400
+
+
+class Readiness(TestCase):
+    def test_upgrade_and_slow_first_publication(self):
+        from ops.readiness import baseline, observe
+        with TemporaryDirectory() as folder:
+            self.assertEqual(baseline(Path(folder),False),set())
+            with self.assertRaises(RuntimeError):
+                baseline(Path(folder),True)
+        times = []
+        def clock():
+            return times[-1] if times else 0
+        def sleep(seconds):
+            times.append(clock()+seconds)
+        def check():
+            return dict(available=True,progress=clock(),published=clock()>=110,days={'1'} if clock()>=110 else set())
+        self.assertTrue(observe(set(),check,clock,sleep))
+        self.assertGreaterEqual(clock(),110)
+        self.assertTrue(observe({'1'},check,clock,sleep))
+        self.assertFalse(observe({'1','2'},check,clock,sleep))
+        self.assertFalse(observe(set(),lambda:None,clock,sleep))
+        stuck = dict(available=True,progress=1,published=False,days=set())
+        self.assertFalse(observe(set(),lambda:stuck,clock,sleep))
 
 
 class Published(TestCase):
@@ -47,6 +72,14 @@ class Published(TestCase):
         self.assertEqual(self.g.summary()['singles'][KEY]['low'],77500)
         self.assertEqual(cached_price(),77500)
         self.assertEqual(collector.read(self.path)['low'],77500)
+        self.assertEqual(self.g.query(dict(keys=[KEY]),'verify')[KEY]['quote']['low'],77500)
+        desktop = Market(self.state/'desktop')
+        self.addCleanup(desktop.conn.close)
+        desktop.relay = Mock()
+        desktop.relay.call.side_effect = lambda op,**kw:self.g.query(kw,op)
+        with patch('insights.positions',return_value=[]):
+            desktop.remote_basic(str,False)
+        self.assertEqual(desktop.view('detail',KEY)['rows'][0]['currentLow'],77500)
         self.clock.return_value += 86400
         c.record_single(KEY,direct(NOW+86400,75000,1))
         c.maintenance()
@@ -92,6 +125,67 @@ class Published(TestCase):
              patch.object(c.feed,'publicity_count',return_value=0):
             self.assertEqual(c.fetch(KEY,False,True)['quote']['low'],77500)
         read.assert_called_once()
+
+    def test_history_proof_and_failure_survive_restart(self):
+        end = date(1970,1,1)+timedelta(days=beijing_day(NOW))
+        q = price_history({end-timedelta(days=1):[72000]*2},end)
+        q.update(referenceTime=NOW,referencePages=1,referenceTotal=2,referenceEvidence=[
+            dict(raw=2,identified=2,added=2,samples=2,retries=0)])
+        path = self.path.with_suffix('.history.json')
+        path.write_bytes(collector.encode(q))
+        c = collector.Collector(self.state)
+        self.assertTrue(c.references[KEY]['referenceComplete'])
+        q['referenceEvidence'][0]['added'] = 1
+        path.write_bytes(collector.encode(q))
+        c = collector.Collector(self.state)
+        self.assertFalse(c.references[KEY]['referenceComplete'])
+        other = 'bundle_89629'
+        with patch.object(c.feed,'reference',side_effect=Unavailable):
+            self.assertTrue(c.history(other,False)['failed'])
+        summary = Gateway(collector.Collector(self.state),workers=0).summary()
+        self.assertIn(other,summary['failedReferences'])
+        coverage = summary['coverage']
+        self.assertEqual(sum(coverage['categories'].values()),coverage['total'])
+        self.assertEqual(coverage['eligible'],0)
+
+    def test_idle_workers_refill_conflicts_without_crowding_out_rotation(self):
+        c,g = self.c,self.g
+        keys = list(c.products)[:34]
+        offers = {}
+        for i,k in enumerate(keys):
+            if i<27:
+                c.record_single(k,direct(NOW-7200,79900 if i<19 else 77500,1))
+            elif i<33:
+                c.record_single(k,direct(NOW-7200,None,0))
+                continue
+            offers[c.products[k]['referenceName']] = dict(low=77500,count=2)
+        c.boards['market'] = dict(started=NOW-600,finished=NOW-300,rows=offers)
+        g.sample_quotes(NOW-600)
+        self.assertLessEqual(g.tasks.qsize(),4)
+        class Done(BaseException):
+            pass
+        get = g.tasks.get
+        def once():
+            if g.tasks.empty():
+                raise Done
+            return get()
+        failed = c.products[keys[0]]['name']
+        def listing(name,details):
+            self.assertFalse(details)
+            if name==failed:
+                raise Unavailable()
+            return dict(low=77500,count=2)
+        with patch.object(c.feed,'listing',side_effect=listing), \
+             patch.object(c.feed,'publicity_count',side_effect=AssertionError) as notice, \
+             patch.object(g.tasks,'get',side_effect=once), self.assertRaises(Done):
+            g.work()
+        notice.assert_not_called()
+        self.assertEqual(g.counts['verifyFailed'],1)
+        self.assertEqual(g.counts['verifyDone'],27)
+        self.assertEqual(g.stats()['conflicts'],1)
+        self.assertEqual(g.stats()['oldestConflict'],300)
+        self.assertTrue(all(c.singles[k]['quoted']==NOW for k in keys[1:27]+keys[-1:]))
+        self.assertTrue(all(c.singles[k]['count']==0 for k in keys[27:33]))
 
 
 class Desktop(LedgerCase):
@@ -152,8 +246,24 @@ class Desktop(LedgerCase):
         self.assertEqual(m.status()['unread'],0)
         for offset,price,count,events in [(-500,77500,1,1),(-400,None,0,1),(-300,75000,2,2)]:
             m.store({KEY:direct(NOW+offset,price,count)})
+            m.store({KEY:dict(noticeTime=NOW+offset,noticeCount=10)})
             self.assertEqual(m.status()['unread'],events)
         again = Market(db.BASE_DIR)
         self.addCleanup(again.conn.close)
         again.store({KEY:direct(NOW-300,75000,2)})
         self.assertEqual(again.status()['unread'],2)
+
+    def test_legacy_average_has_no_value_or_alert_until_rechecked(self):
+        m = self.m
+        self.buy(self.a,10,750,name=NAME)
+        old = dict(referenceTime=NOW-50,samples=300,average=72000,referenceDays=4)
+        m.store({KEY:old})
+        m.change(dict(action='favorite',key=KEY,enabled=True))
+        m.change(dict(action='add',key=KEY,field='average',compare='lt',threshold=730))
+        self.assertIsNone(m.view('holdings')['totals']['average']['value'])
+        self.assertEqual(m.status()['unread'],0)
+        fresh = dict(old,referenceTime=NOW,referenceComplete=True,referencePages=3)
+        for _ in range(2):
+            m.store({KEY:fresh})
+        self.assertEqual(m.view('holdings')['totals']['average']['value'],720000)
+        self.assertEqual(m.status()['unread'],1)

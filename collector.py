@@ -18,7 +18,7 @@ from daily_market import Archive, beijing_day
 from public_catalog import build_index
 from sources import PublicFeed, Unavailable
 from quotes import (VALID_FOR, archive_snapshot, snapshot_time, merge, collapsed, reference_day,
-                    snapshot_value, verified, reference_info, trusted_time, valid_sale)
+                    snapshot_value, verified, reference_info, reference_state, trusted_time, valid_sale)
 
 ROOT = Path(__file__).resolve().parent
 STATE = Path(os.environ.get('STATE_DIRECTORY', '/var/lib/lock-ledger'))
@@ -102,6 +102,7 @@ class Collector:
         self.pending_archive = []
         self.market_revision = 0
         self.next_retry = 0
+        self.next_refill = 0
         self.rounds = {k:self.load_state(k+'.rounds.json') or [] for k in ('market','publicity')}
         self.singles = {}
         self.history_failures = {}
@@ -248,6 +249,9 @@ class Collector:
 
     def maintenance(self):
         # 在售采集和轮次间休眠都可能持续很久，利用已有回环服务的定时回调补写。
+        if hasattr(self,'refill') and time.monotonic()>=self.next_refill:
+            self.next_refill = time.monotonic()+15
+            self.refill()
         if self.pending_archive and time.monotonic()>=self.next_retry:
             self.next_retry = time.monotonic()+60
             try:
@@ -272,13 +276,19 @@ class Collector:
             if field in q and (not isinstance(q[field],str) or not q[field].strip()):
                 raise ValueError
         if history:
+            # 原始文件必须能自行证明覆盖，不能复用上次摘要的结论。
+            q.pop('referenceComplete',None)
+            q.pop('referenceChecked',None)
             if 'referenceTime' not in q and q.get('referenceFailed') is True and q.get('failedAt'):
                 return dict(referenceFailed=True,failedAt=q['failedAt'])
             if not self.valid_history(q):
                 raise ValueError
-            for field in ('high','bottom','referenceDays','referencePages'):
+            for field in ('high','bottom','referenceDays','referencePages','referenceTotal'):
                 if q.get(field) is not None and (type(q[field]) is not int or q[field]<0):
                     raise ValueError
+            if (any(type(q[k]) is not bool for k in ('referenceLimited','referenceFailed') if k in q) or
+                    q.get('referenceOldest') is not None and not isinstance(q['referenceOldest'],str)):
+                raise ValueError
             if q['samples'] and not (0<(q.get('bottom') or q['average'])<=q['average']<=(q.get('high') or q['average'])):
                 raise ValueError
             trend = q.get('trend',[])
@@ -300,6 +310,7 @@ class Collector:
                     or q.get('listingTime',0)>q['quoted'] or q.get('verifiedTime',q['quoted'])!=q['quoted']):
                 raise ValueError
             q.setdefault('provider','万宝楼')
+            q.setdefault('low',None)
             if not q['provider'].startswith('万宝楼') or '快照' in q['provider']:
                 raise ValueError
             if 'prices' in q:
@@ -387,7 +398,7 @@ class Collector:
             if (type(q.get('low')) is int and q['low']>0 and type(q.get('count')) is int and
                     q['count']>0 and type(q.get('quoted')) is int and 0<q['quoted']<=now()+60):
                 name = self.products[key]['referenceName']
-                if verified(q):
+                if verified(q) and (verified(q)!=verified(old) or q['low']!=old.get('low') or q['count']!=old.get('count')):
                     self.archive_observation(dict(started=q['quoted'],rows={name:q}),True,replay)
 
     def summaries(self):
@@ -422,9 +433,10 @@ class Collector:
             reference_info(quote)
             self.references[key] = {k:quote[k] for k in
                 ('referenceTime','average','samples','high','bottom','referenceDays','referenceLimited',
-                 'referencePages') if k in quote}
+                 'referencePages','referenceComplete','referenceChecked') if k in quote}
             if quote.get('referenceFailed'):
                 self.history_failures[key] = quote.get('failedAt',now())
+            self.market_revision += 1
 
     @staticmethod
     def reference_day():
@@ -433,23 +445,27 @@ class Collector:
 
     @classmethod
     def current_history(cls, quote):
-        return quote.get('referenceTime',0) >= cls.reference_day()
+        return trusted_time(quote.get('referenceTime'),now()) and quote['referenceTime'] >= cls.reference_day()
 
     def collect_history(self):
         window = self.reference_day()
         products = self.products.copy()
         market = self.boards.get('market',{}).get('rows',{})
         # 跨日重排时优先未覆盖的商品，避免上轮尾部因断线被反复跳过。
-        keys = sorted(products, key=lambda k:(
+        # 上线时仅主动复核高样本旧均价。其他旧键由重点查询或下一次日更接续。
+        priority = {k for k,q in self.references.copy().items() if k in products and
+                    q.get('samples',0)>=300 and not q.get('referenceChecked') and
+                    reference_state(q,now())=='review'}
+        keys = sorted(products, key=lambda k:(k not in priority,
             self.references.get(k,{}).get('referenceTime',0)//86400,
             -market.get(products[k]['referenceName'],{}).get('count',0)))
         failed = 0
         for i, key in enumerate(keys,1):
             if window != self.reference_day():
                 return None
-            if (key in self.history_failures or not self.current_history(self.references.get(key,{}))) and key in self.products:
+            if (key in priority or key in self.history_failures or not self.current_history(self.references.get(key,{}))) and key in self.products:
                 try:
-                    if self.history(key,False)['failed']:
+                    if self.history(key,key in priority)['failed']:
                         failed += 1
                 except (KeyError, OSError, ValueError):
                     failed += 1
@@ -646,33 +662,41 @@ class Collector:
             if key in self.history_failures or not self.current_history(q) or (manual and started-q.get('referenceTime',0) >= 60):
                 try:
                     data = self.feed.reference(self.products[key]['referenceName'])
-                    q = dict(**data,referenceTime=started,referenceName=self.products[key]['referenceName'])
-                    publish(path,encode(q))
+                    candidate = self.checked_cache(dict(**data,referenceTime=started,
+                        referenceName=self.products[key]['referenceName']),True)
+                    raw = encode(candidate)
+                    publish(path,raw)
+                    self.recovered(path.name)
+                    self.diagnostic_write(path.with_suffix('.bak'),raw)
+                    q = candidate
                     self.index_history(key,q)
                 except Exception as exc:
-                    self.history_failures[key] = now()
-                    if q and not q.get('referenceFailed') and self.history_sources.get(key,key)==key:
-                        self.diagnostic_write(path,encode(dict(q,referenceFailed=True,failedAt=now())))
+                    failed = dict(q,referenceFailed=True,failedAt=now())
+                    self.history_failures[key] = failed['failedAt']
+                    self.market_revision += 1
+                    self.diagnostic_write(path,encode(failed))
                     if isinstance(exc,Unavailable) and str(exc).startswith('历史记录重叠'):
                         print('history incomplete',str(exc)[:100],flush=True)
                     print('history retained',type(exc).__name__,flush=True)
-                    return dict(quote=dict(q,referenceFailed=True),failed=['参考价'])
+                    return dict(quote=failed,failed=['参考价'])
             elif key not in self.references:
                 # 重启时暂未挂牌，重新上架后复用当期文件并恢复摘要。
                 self.index_history(self.history_sources.get(key,key),q)
             return dict(quote=reference_info(q),failed=[])
 
-    def fetch(self, key, detail, manual):
+    def fetch(self, key, detail, manual, *, verify_only=False):
         product = self.products[key]
         name, alt = product['name'], product['referenceName']
         with self.locks[key]:
             path = self.state / (key+'.json')
             q = merge(self.singles.get(key,{}),self.cached(path),now())
             cutoff = now() - (10 if manual else 3600)
+            if self.diagnostics.get(path.name) and not self.diagnostics[path.name].get('recovered'):
+                cutoff = now()+60
             failed = []
             def source(n):
                 return '万宝楼' if n == name else f'万宝楼「{n}」'
-            if q.get('noticeTime',0) <= cutoff:
+            if not verify_only and q.get('noticeTime',0) <= cutoff:
                 try:
                     n = name
                     count = self.feed.publicity_count(n)
@@ -724,19 +748,34 @@ class Collector:
                        stalled=now()-max(info.get('progress',0),info.get('success',0))>5400)
                 for k,info in self.health.items()}
 
-    def gaps(self):
+    def daily_status(self):
         today = self.market_day()
         board = self.boards['market']
         if not self.health['market'].get('success') or beijing_day(snapshot_time(board))!=today:
-            return None
-        actual = self.archive.read([today],today).get(str(today),{}).get('rows',{})
-        return len({self.exact[n]['referenceName'] if n in self.exact else n for n in board['rows']}-actual.keys())
+            return dict(dailyGaps=None,dailyConflicts=None,dailyExplained=None)
+        daily = self.archive.read([today],today).get(str(today),{})
+        actual,origins = daily.get('rows',{}), daily.get('sources',{})
+        rows = {}
+        for name,q in board['rows'].items():
+            p = self.exact.get(name)
+            rows[p['referenceName'] if p else name] = snapshot_value(p,board['rows']) if p else q
+        conflicts = explained = 0
+        for n in rows.keys() & actual.keys():
+            if [rows[n]['low'],rows[n]['count']]!=actual[n][:2]:
+                if origins.get(n)=='wbl' and actual[n][2]>=snapshot_time(board):
+                    explained += 1
+                else:
+                    conflicts += 1
+        return dict(dailyGaps=len(rows.keys()-actual.keys()),dailyConflicts=conflicts,dailyExplained=explained)
+
+    def gaps(self):
+        return self.daily_status()['dailyGaps']
 
     def reply(self, request):
         op = request['op']
         if op == 'status':
             return dict(status=self.status.copy(),threads=self.thread_status(),diagnostics=self.diagnostics.copy(),
-                        dailyGaps=self.gaps(),pendingArchive=len(self.pending_archive),rounds=self.rounds,requests=dict(self.feed.requests),
+                        **self.daily_status(),pendingArchive=len(self.pending_archive),rounds=self.rounds,requests=dict(self.feed.requests),
                         historyFailures=len(self.products.keys() & self.history_failures.keys()),
                          queue=self.queue_stats() if hasattr(self,'queue_stats') else {},boards={n:[v['finished'],len(v['rows'])]
                          for n,v in self.boards.copy().items()})

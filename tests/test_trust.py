@@ -257,7 +257,8 @@ class Trust(LedgerCase):
             self.assertIsNone(row['dailyChange'])
             self.assertIsNone(row['netLow'])
             self.assertEqual(h['totals']['average'],dict(covered=0,cost=0,value=None))
-            m.store({KEY:dict(direct(now),referenceTime=now+1,average=72000,samples=2)})
+            m.store({KEY:dict(direct(now),referenceTime=now+1,average=72000,samples=2,
+                              referenceComplete=True,referencePages=1,referenceDays=1)})
             h = m.view('holdings')
             self.assertEqual(h['rows'][0]['dailyChange'],2400)
             self.assertEqual(h['totals']['average']['value'],720000)
@@ -267,7 +268,7 @@ class Trust(LedgerCase):
         m.change(dict(action='add',key=KEY,field='average',compare='gt',threshold=10))
         for n,q in enumerate([dict(samples=0,average=None),dict(samples=2,average=2500,referenceLimited=True),
                               dict(samples=2,average=2500,referenceLimited=False)]):
-            m.store({KEY:dict(q,referenceTime=t+n)})
+            m.store({KEY:dict(q,referenceTime=t+n,referenceComplete=True,referencePages=1,referenceDays=int(n>0))})
             self.assertEqual(m.status()['unread'],int(n==2))
         self.assertEqual(m.quotes()[KEY]['average'],2500)
 

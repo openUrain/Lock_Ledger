@@ -22,19 +22,28 @@ const report = e => toast(e.message, true);
 const action = (name, fn) => $(name).addEventListener('click', () => fn().catch(report));
 const info = (label, val) => '<div><dt>' + label + '</dt><dd>' + val + '</dd></div>';
 const issue = job => job.error || JSON.parse(job.info || '{}').noticeError || '';
-const refReason = r => r.referenceFailed ? '采集失败' : r.staleReference ? '过期' :
-  r.referenceLimited ? '受限' : r.samples === 0 && r.referenceTime ? '无样本' : '';
-const referenceLabel = r => [r.samples === 0 ? '' : money(r.average), refReason(r)].filter(Boolean).join(' · ');
+const refReason = r => r.referenceFailed ? '复查失败' :
+  ({expired:'过期',limited:'受限',review:'待复核',empty:'无样本',missing:'未获取'}[r.referenceState] || '');
+const referenceLabel = r => [r.average == null ? '' : money(r.average), refReason(r)].filter(Boolean).join(' · ') || '—';
+const zero = r => r.checkState === '已核验' && r.count === 0;
+const saleCount = r => zero(r) ? 0 : r.currentLow == null ? '—' : r.count ?? '—';
+const noticeCount = r => r.staleNotice ? '已过期' : r.noticeCount ?? '—';
+const elapsed = t => Math.max(0,Math.floor((Date.now()/1000-t)/60)) + ' 分钟';
 const evidence = r => '最近拉取 ' + timeLabel(r.snapshot?.start) + ' 至 ' + timeLabel(r.snapshot?.end) +
   '　上游快照时间 ' + (r.snapshot?.upstream ? timeLabel(r.snapshot.upstream) : '未知') +
   '　万宝楼最近核验 ' + timeLabel(r.verifiedTime);
-const stateTag = r => '<small class="kind">' + esc(r.checkState === '参考快照' ? '爱剑三快照' :
+const stateTag = r => '<small class="kind" title="' + esc(evidence(r)) + '">' + esc(zero(r) ? '零在售' : r.checkState === '参考快照' ? '爱剑三快照' :
   r.checkState === '尚无在售数据' || !r.checkState ? '缺价' : r.checkState) + '</small>';
 const referenceNote = r => (r.samples == null ? '暂无有效记录' : r.samples + ' 条样本 · ' +
   (r.referenceDays == null ? '有效天数未知' : r.referenceDays + ' 个有效日')) +
-  (r.referenceFailed ? ' · 采集失败，保留上次记录' : '') + (r.referenceLimited ? ' · 样本覆盖受限，暂停均价预警' : '') + ' · 最近更新 ' + timeLabel(r.referenceTime);
+  (r.referencePages ? ' · ' + r.referencePages + ' 页' : '') +
+  (r.referenceState === 'review' ? ' · 分页或样本证据不足，待复核' : '') +
+  (r.referenceFailed ? ' · 复查失败，保留上次记录' : '') + (r.referenceLimited ? ' · 样本覆盖受限' : '') +
+  (r.referenceState === 'priced' && !r.referenceFailed ? ' · 可用于估值' : ' · 暂不计入估值和预警') +
+  ' · 最近更新 ' + timeLabel(r.referenceTime);
 
-const noticeLabel = row => row.noticeCount == null ? '暂无公示数据' :
+const noticeLabel = row => row.staleNotice ? '已过期，上次 ' + row.lastNoticeCount + ' 件 · ' +
+  (row.noticeSource || '公示') + '　' + timeLabel(row.noticeTime) : row.noticeCount == null ? '尚未获取公示' :
   (row.noticeSource || '公示') + '　' + timeLabel(row.noticeTime);
 const lists = {};
 let holdings = [];
@@ -101,12 +110,12 @@ function drawTable(id, rows, render, empty, key = '') {
 const filters = { market:'全部', holdings:'全部' };
 function filterQuotes(page, rows) {
   const held = page === 'holdings';
-  const category = r => r.checkState?.endsWith('过期') ? '过期' : r.checkState === '待核验' ?
+  const category = r => zero(r) ? '零在售' : r.checkState?.endsWith('过期') ? '过期' : r.checkState === '待核验' ?
     '待核验' : r[held ? 'netLow' : 'currentLow'] == null ? '缺价' :
     r.checkState === '已核验' ? '已核验' : '爱剑三快照';
   const selected = filters[page];
   const bar = $(page + '-filter');
-  const labels = ['全部','已核验','待核验','爱剑三快照','过期','缺价'];
+  const labels = ['全部','已核验','待核验','爱剑三快照','过期','缺价','零在售'];
   if (!bar.children.length) {
     for (const label of labels) {
       const control = document.createElement('button');
@@ -144,8 +153,8 @@ function drawList(page) {
     const tail = watch ?
       numeric([referenceLabel(row), movement(row,'dailyChange'), movement(row,'weeklyChange')]) + '<td class="num">' +
         button(summary,'data-detail="' + esc(row.key) + '"') + '</td>' :
-      '<td class="num" title="' + esc(noticeLabel(row)) + '">' + (row.noticeCount ?? '—') + '</td>' +
-      '<td class="num">' + (row.checkState?.endsWith('过期') ? '—' : row.count ?? '—') + '</td><td class="num fineprint" title="' +
+      '<td class="num" title="' + esc(noticeLabel(row)) + '">' + noticeCount(row) + '</td>' +
+      '<td class="num">' + saleCount(row) + '</td><td class="num fineprint" title="' +
         esc(evidence(row)) + '">' + timeLabel(row.quoted) + '</td>';
     return '<tr data-open="' + esc(row.key) + '"><td>' + product(row) +
       '<small class="kind">' + tag + '</small>' + stateTag(row) + '</td><td class="num">' + money(row.currentLow) +
@@ -158,7 +167,7 @@ async function loadList(page) {
   const { rows, status } = await get(page);
   if (id !== sequence || page !== active()) return;
   if (page === 'market') rows.sort((a,b) => Number(b.currentLow != null) - Number(a.currentLow != null) ||
-    Number(b.watched) - Number(a.watched) || (b.count || 0) - (a.count || 0));
+    Number(b.watched) - Number(a.watched) || (b.currentLow ? b.count : 0) - (a.currentLow ? a.count : 0));
   lists[page] = rows;
   drawList(page);
   jobLabels(status);
@@ -232,9 +241,12 @@ function jobLabels(status) {
   document.querySelectorAll('.progress-note').forEach(node => {
     const cached = JSON.parse(basic.info || '{}');
     const coverage = cached.coverage;
-    const reference = coverage ? '　参考价已查 ' + coverage.current + '/' + coverage.total + '，失败 ' + coverage.failed : '';
+    const reference = coverage ? '　当期已查 ' + coverage.current + '/' + coverage.total +
+      (coverage.categories ? '，可估值 ' + coverage.eligible + '，待复核 ' + (coverage.categories.review || 0) : '') +
+      '，失败 ' + coverage.failed : '';
+    const waiting = status.verifyWaiting ? '　待核验 ' + status.verifyWaiting + ' 项，最久 ' + elapsed(status.verifyOldest) : '';
     node.textContent = (basic.progress || issue(basic) || cached.legacy || history) +
-      '　在售 ' + timeLabel(cached.marketTime) + '　公示 ' + timeLabel(cached.publicityTime);
+      '　在售 ' + timeLabel(cached.marketTime) + '　公示 ' + timeLabel(cached.publicityTime) + waiting;
     node.title = '分时采集，公示与在售数量不可相加。' + reference + (cached.legacy || '');
   });
 }
@@ -264,22 +276,23 @@ async function renderDetail() {
     '<span class="fineprint">' + esc(job.progress || issue(job)) + '</span>' +
     button('刷新当前外观','id="detail-refresh"' + (job.progress ? ' disabled' : ''),'btn') +
     '</div><dl class="quote-grid">' + info('在售最低',money(r.currentLow)) +
-    info('公示数量',r.noticeCount ?? '—') + info('在售数量',r.checkState?.endsWith('过期') ? '—' : r.count ?? '—') +
+    info('公示数量',noticeCount(r)) + info('在售数量',saleCount(r)) +
     info('参考均价',referenceLabel(r)) + info('参考最高价',money(r.high)) + info('参考最低价',money(r.bottom)) +
     '</dl><div class="fineprint">公示　' + esc(noticeLabel(r)) + '　　在售　' +
     esc(r.provider || '挂牌') + '　' + timeLabel(r.quoted) +
-    (r.checkState?.endsWith('过期') ? ' · 上次记录 ' + money(r.low) + ' / ' + (r.count ?? '—') + ' 件' : '') +
-    '<br>' + esc(r.checkState || '缺价') + '　' + esc(evidence(r)) +
+    (r.checkState?.endsWith('过期') || r.checkState === '待核验' ? ' · 上次记录 ' + money(r.low) + ' / ' + (r.count ?? '—') + ' 件' : '') +
+    '<br>' + esc(zero(r) ? '万宝楼确认零在售' : r.checkState || '缺价') + '　' + esc(evidence(r)) +
     (r.snapshot && (r.snapshot.low !== r.low || r.snapshot.count !== r.count) ?
-      '<br>爱剑三参考快照　' + (r.snapshot.missing ? '无此商品，尚不能确认下架' :
+      '<br>爱剑三参考快照　' + timeLabel(r.snapshot.upstream || r.snapshot.start) + '　' + (r.snapshot.missing ? '未收录此商品' :
       money(r.snapshot.low) + ' / ' + r.snapshot.count + ' 件') : '') +
+    (r.checkState === '待核验' && r.snapshot ? '　快照发布后已等待 ' + elapsed(r.snapshot.end) + '，暂不计入在售盈亏和涨跌' : '') +
     '<br>爱剑三 W 类参考均价 · 近 30 个完整自然日 · ' + esc(referenceNote(r)) +
     (issue(job).includes('参考价') ? ' · 采集失败' : '') +
     '<br>在售与公示件数不可相加。成交真实性未独立验证，沿用值仅供绘图。</div>' +
     '<section class="price-history"></section>' +
     '<h3>在售明细 <small>万宝楼　' + (r.checkState !== '已核验' && r.listingTime ? '上次记录 ' : '') + (r.listingTime && !r.prices ? '上次完整采集 ' : '') + timeLabel(r.listingTime) + '</small></h3>' +
     (prices ? '<ul class="prices">' + prices + '</ul>' :
-      '<p class="fineprint">' + (r.prices && r.count === 0 ? '暂无在售挂牌' : job.progress ? '正在采集完整明细' : '本轮尚无完整明细') + '</p>');
+      '<p class="fineprint">' + (zero(r) ? '暂无在售挂牌' : job.progress ? '正在采集完整明细' : '明细待重查，未取得完整寄售列表') + '</p>');
   drawTrend($('market-body').querySelector('.price-history'),r,position);
   renderRules(r);
   scroll.scrollTop = top;

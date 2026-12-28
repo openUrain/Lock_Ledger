@@ -298,7 +298,8 @@ class Sync(LedgerCase):
         m.change(dict(action='favorite',key=KEY,enabled=True))
         m.change(dict(action='add',key=KEY,field='average',compare='lt',threshold=200))
         midnight = daily_market.beijing_day(NOW)*86400-28800
-        m.store({KEY:dict(average=12300,referenceTime=midnight-1,samples=1)})
+        m.store({KEY:dict(average=12300,referenceTime=midnight-1,samples=1,
+                          referenceDays=1,referencePages=1,referenceComplete=True)})
         self.assertEqual(m.status()['unread'],0)
         with patch('market.stamp',return_value=midnight+599):
             self.assertEqual(m.view('holdings')['totals']['average']['covered'],1)

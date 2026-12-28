@@ -89,14 +89,14 @@ def valuations(groups, quotes):
         for group in groups:
             quote = quotes.get(group['key'], {})
             rate = quote.get('currentLow',quote.get('low')) if field=='low' else quote.get('average')
-            if field=='average' and (quote.get('referenceFailed') or quote.get('referenceLimited')
-                    or quote.get('staleReference') or quote.get('samples')==0):
+            if field=='average' and (quote.get('referenceFailed') or quote.get('referenceState')!='priced'):
                 rate = None
             if field == 'low':
                 group['unitCost'] = (group['cost'] + group['qty'] // 2) // group['qty']
                 group['netLow'] = None if rate is None else rate - (rate * 5 + 50) // 100
                 group['reference'] = quote.get('average')
-                group.update({k:quote.get(k) for k in ('checkState','verifiedTime','snapshot','samples',
+                group.update({k:quote.get(k) for k in ('checkState','verifiedTime','snapshot','samples','count',
+                             'referenceState','referencePages','referenceComplete',
                              'referenceDays','referenceTime','referenceLimited','referenceFailed','staleReference','quoted')})
             instant = quote.get('quoted' if field == 'low' else 'referenceTime')
             if rate is not None and instant:
