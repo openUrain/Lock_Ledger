@@ -5,6 +5,15 @@ let META = null;
 async function refreshMetadata(view = 'inventory') {
   const data = await api('/api/meta?view=' + view);
   META = { ...META, ...data };
+  const warnings = data.dateWarnings;
+  const button = $('date-warnings');
+  if (button && warnings) {
+    button.hidden = !warnings.length;
+    button.textContent = warnings.length + ' 条历史日期异常';
+    button.onclick = () => ask('历史交易日期异常，已保留原记录', warnings.map(
+      r => r.kind + ' #' + r.id + '　' + r.item + ' × ' + r.qty + '　' + r.day + '　影响' + r.impact
+    ).join('\n'), '知道了');
+  }
 }
 const state = {
   invSelected: null,

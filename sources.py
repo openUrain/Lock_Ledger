@@ -100,7 +100,7 @@ class PublicFeed:
             raise Unavailable('来源暂不支持此查询')
         return result['data']
 
-    def exterior(self, progress, known):
+    def exterior(self, progress, known, *, reconcile=False):
         """按类别从新到旧读取。常规检查每类只取最新一条，遇到已收录编号就停止。"""
         counts = defaultdict(int)
         for key in known:
@@ -112,7 +112,7 @@ class PublicFeed:
             params = {'limit': 1, 'wbl_tradable': 'true', 'domain': domain}
             seen = set()
             added = 0
-            while True:
+            for _ in range(1601):
                 data = self.read(BOX, params)
                 total = int(data['total'])
                 rows = data['list']
@@ -138,12 +138,14 @@ class PublicFeed:
                     added += 1
                 # 新增条目也可能复用较早的编号。仅在数量增长仍未对齐时继续查找。
                 remaining = total - baseline - added
-                if (reached and remaining <= 0) or len(seen) == total:
+                if (not reconcile and reached and remaining <= 0) or len(seen) == total:
                     break
                 if not data.get('nextCursor') or len(seen) > total:
                     raise Unavailable('道具目录分页不完整')
                 params['cursor'] = data['nextCursor']
-                params['limit'] = 25 if reached else min(25, max(1, remaining))
+                params['limit'] = 25 if reached or reconcile else min(25, max(1, remaining))
+            else:
+                raise Unavailable('目录超出分页限制')
             progress(f'发现 {len(additions)} 件新道具')
         return additions
 
@@ -205,13 +207,27 @@ class PublicFeed:
         daily = defaultdict(list)
         previous = None
         last = None
+        seen = set()
         for page in range(1, 101):
             data = self.read(AI + 'aijx3-wj/goods/getGoodsPriceRecord',
                              dict(goodsName=name, current=page, size=100), post=True)
-            if int(data['current']) != page:
+            if page == 1:
+                total = int(data['total'])
+                pages = (total + 99) // 100
+            records = data['records']
+            if (total < 0 or int(data['current']) != page or int(data['total']) != total
+                    or int(data['pages']) not in ({pages} if total else {0,1})
+                    or len(records) != min(100,total-(page-1)*100)):
                 raise Unavailable('历史记录分页异常')
-            for row in data['records']:
-                day = datetime.fromisoformat(row['tradeTime']).astimezone(CHINA).date()
+            for row in records:
+                uid = row.get('recordId')
+                if uid is not None and uid != '':
+                    uid = str(uid)
+                    if uid in seen:
+                        continue
+                    seen.add(uid)
+                observed = datetime.fromisoformat(row['tradeTime'])
+                day = (observed if observed.tzinfo else observed.replace(tzinfo=CHINA)).astimezone(CHINA).date()
                 if last and day > last:
                     raise Unavailable('历史记录顺序变化')
                 last = day
@@ -228,60 +244,99 @@ class PublicFeed:
             raise Unavailable('历史记录过多')
         return price_history(daily, end)
 
-    def market(self, progress, *, publicity=False):
-        """分别遍历公示期与在售期，按寄售记录 ID 去重。公示只计件，不参与最低价。"""
+    def market(self, progress, *, publicity=False, audit=None):
+        """逐层核对上游总数、叶子分区和真实寄售 ID。各来源独立发布。"""
         status = 3 if publicity else 5
         label = '公示' if publicity else '在售'
-        ranges = [(0, None)]
-        seen, quotes = set(), {}
-        processed = 0
-        while ranges:
-            low, high = ranges.pop()
-            params = dict(tradeStatus=status, size=100, priceMin=low)
+        metrics = audit if audit is not None else {}
+        metrics.update(pages=0,retries=0,anomalies=[],partitions=0)
+        url = AI + 'aijx3-wblwg/record/queryByCondition'
+
+        def close(a,b):
+            # 活动市场翻页时会有上、下架，沿用原先 1% 或两条的差额上限。
+            return abs(a-b) <= max(2, a//100) and bool(a) == bool(b)
+
+        def read_page(params, page, retry=True):
+            if metrics['pages'] >= 2500:
+                raise Unavailable('数据量超出预期')
+            metrics['pages'] += 1
+            data = self.read(url, dict(params,current=page),post=True)
+            n, pages, rows = int(data['total']), int(data['pages']), data['records']
+            if (int(data['current']) != page or n < 0 or pages < 0 or pages > 2500
+                    or not isinstance(rows,list) or len(rows)>100 or bool(n)!=bool(rows)
+                    or (n and (not pages or pages*100<n or pages>n or page>pages))
+                    or (not n and pages>1)):
+                metrics['anomalies'].append([params['priceMin'],params.get('priceMax'),page,n,'分页异常'])
+                if retry:
+                    metrics['retries'] += 1
+                    return read_page(params,page,False)
+                raise Unavailable('列表分页不完整')
+            return n,pages,rows
+
+        def scan(low, high, retry=True):
+            params = dict(tradeStatus=status,size=100,priceMin=low)
             if high is not None:
                 params['priceMax'] = high
-            before = len(seen)
-            for page in range(1, 102):
-                data = self.read(AI + 'aijx3-wblwg/record/queryByCondition',
-                                 dict(params, current=page), post=True)
-                pages = int(data['pages'])
-                if page == 1:
-                    expected = int(data['total'])
-                if page == 1 and pages > 20 and high != low:
-                    mid = (low + high) // 2 if high is not None else max(100, low * 2)
-                    if mid > 1000000:
-                        raise Unavailable('价格区间异常')
-                    ranges.extend([(mid + 1, high), (low, mid)])
-                    break
-                if int(data['current']) != page or (not data['records'] and page < pages):
-                    raise Unavailable('列表分页不完整')
-                for row in data['records']:
-                    name, price, uid = row['wgName'], cents(row['priceNum']), row['recordId']
-                    if (row['tradeStatus'] != status or not isinstance(name, str) or not name.strip()
-                            or len(name) > 128 or not uid or price % 100
-                            or price < low * 100 or high is not None and price > high * 100):
-                        raise Unavailable(f'{label}列表字段异常')
-                    if uid in seen:
-                        continue
-                    seen.add(uid)
-                    if publicity:
-                        quotes[name] = quotes.get(name, 0) + 1
-                    else:
-                        quote = quotes.setdefault(name, dict(low=price, count=0, goods=row.get('goodsId')))
-                        quote['count'] += 1
-                        quote['low'] = min(price, quote['low'])
-                processed += 1
-                progress(f'已核对 {len(seen):,} 条{label}记录 · {len(quotes):,} 种外观')
-                if page >= pages:
-                    if len(seen) - before < expected - max(2, expected // 100):
-                        raise Unavailable(f'{label}数据变动较大，已保留上次快照')
-                    break
-                if processed >= 2500:
-                    raise Unavailable('数据量超出预期')
+            expected,pages,rows = read_page(params,1)
+            if low == 0 and high is None:
+                metrics['root'] = expected
+            offers = {}
+            incomplete = False
+            if pages>20 and high!=low:
+                mid = (low+high)//2 if high is not None else max(100,low*2)
+                if mid>1000000:
+                    raise Unavailable('价格区间异常')
+                left,a,r = scan(low,mid)
+                right,b,s = scan(mid+1,high)
+                left.update(right)
+                offers, subtotal, raw = left, a+b, r+s
             else:
-                raise Unavailable('分区过大，未完成刷新')
-        if not quotes:
+                metrics['partitions'] += 1
+                if pages > 101:
+                    raise Unavailable('分区过大')
+                subtotal,raw = expected,0
+                for page in range(1,pages+1):
+                    if page>1:
+                        n,p,rows = read_page(params,page)
+                        if not close(expected,n) or p!=pages:
+                            incomplete = True
+                            break
+                    raw += len(rows)
+                    for row in rows:
+                        name,price,uid = row['wgName'],cents(row['priceNum']),row['recordId']
+                        if (row['tradeStatus']!=status or not isinstance(name,str) or not name.strip()
+                                or len(name)>128 or type(uid) not in (int,str) or not uid or price%100
+                                or price<low*100 or high is not None and price>high*100):
+                            raise Unavailable(f'{label}列表字段异常')
+                        offers[str(uid)] = (name,price,row.get('goodsId'))
+                    progress(f'已核对 {metrics["pages"]} 页{label}记录')
+            if low==0 and high is None:
+                metrics.update(partitionTotal=subtotal,raw=raw,unique=len(offers),gap=expected-len(offers))
+            if incomplete or not close(expected,subtotal) or not close(expected,len(offers)):
+                metrics['anomalies'].append([low,high,expected,subtotal,len(offers)])
+                if retry:
+                    metrics['retries'] += 1
+                    # 仅重读有异常的区间。大区间先复核根数，避免重复整站抓取。
+                    if pages <= 20 or high==low:
+                        return scan(low, high, False)
+                    checked = read_page(params,1)[0]
+                    if close(expected,checked) and close(checked,subtotal) and close(checked,len(offers)):
+                        return offers,subtotal,raw
+                raise Unavailable(f'{label}区间覆盖不足，已保留上次快照')
+            return offers,subtotal,raw
+
+        offers,_,_ = scan(0,None)
+        if not offers:
             raise Unavailable(f'未取得完整{label}列表')
+        quotes = {}
+        for name,price,goods in offers.values():
+            if publicity:
+                quotes[name] = quotes.get(name,0)+1
+            else:
+                q = quotes.setdefault(name,dict(low=price,count=0,goods=goods))
+                q['count'] += 1
+                q['low'] = min(price,q['low'])
+        metrics['names'] = len(quotes)
         return quotes
 
 

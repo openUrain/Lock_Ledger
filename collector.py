@@ -17,6 +17,7 @@ import time
 from daily_market import Archive, beijing_day
 from public_catalog import build_index
 from sources import PublicFeed, Unavailable
+from quotes import merge, collapsed, reference_day, snapshot_value
 
 ROOT = Path(__file__).resolve().parent
 STATE = Path(os.environ.get('STATE_DIRECTORY', '/var/lib/lock-ledger'))
@@ -87,8 +88,12 @@ class Collector:
         self.guard = threading.RLock()
         self.locks = defaultdict(threading.Lock)
         self.status = {}
+        self.rounds = {k: read(state/(k+'.rounds.json')) if (state/(k+'.rounds.json')).exists() else []
+                       for k in ('market','publicity')}
+        self.singles = {}
+        self.history_failures = {}
+        self.references = {}
         self.wake = {k:threading.Event() for k in ('market','publicity','catalog')}
-        self.last_manual = defaultdict(int)
         self.catalog_ready = threading.Event()
         self.boards = {}
         self.seed = {v['key']:v for v in read(ROOT/'catalog/seed.json')}
@@ -102,12 +107,11 @@ class Collector:
             self.boards['market'] = dict(started=sale['time'],finished=sale['finished'],rows=sale['rows'])
         self.archive = Archive(state, self.market_day())
         # 只导入有原始采集时间的在售快照。旧备份由部署工具按白名单提供。
-        for path in (ROOT/'catalog/preview.json', ROOT/'catalog/market-backup.json'):
-            if path.is_file():
-                old = read(path)
-                self.archive.record(dict(started=old.get('started',old.get('time')),rows=old['rows']),self.market_day())
-        if (state/'market.json').exists():
-            self.archive.record(self.boards['market'],self.market_day())
+        path = ROOT/'catalog/market-backup.json'
+        if path.is_file():
+            old = read(path)
+            self.archive.record(dict(started=old.get('started',old.get('time')),rows=old['rows']),self.market_day())
+
         if 'publicity' not in self.boards:
             notice = read(ROOT/'catalog/publicity.json')
             self.boards['publicity'] = dict(started=notice['started'],finished=notice['finished'],rows=notice['counts'])
@@ -115,11 +119,68 @@ class Collector:
         self.catalog = {k:v for k,v in self.seed.items() if not k.startswith('goods_')}
         self.catalog.update(self.boards.get('catalog', {}).get('rows', {}))
         self.reindex()
-        self.references = {}
-        for key in self.products:
-            path = self.state / (key+'.history.json')
-            if path.exists():
-                self.index_history(key, read(path))
+        if (state/'market.json').exists():
+            self.record_board(self.boards['market'])
+        # 只重放有原始观测时间的单品。在旧缓存中，同义键下的无样本结果需要用规范名称复核。
+        for path in state.glob('*.json'):
+            key = path.name.split('.')[0]
+            target = self.redirects.get(key,key)
+            if target not in self.products:
+                continue
+            if path.name == key+'.history.json':
+                q = self.cached(path)
+                if key==target and self.valid_history(q):
+                    if not self.needs_review(key,q):
+                        self.index_history(key,q)
+            elif path.name == key+'.json':
+                self.record_single(target,self.cached(path))
+
+    @staticmethod
+    def cached(path):
+        try:
+            data = read(path)
+            return data if isinstance(data,dict) else {}
+        except (OSError,ValueError):
+            return {}
+
+    @staticmethod
+    def valid_history(q):
+        return (type(q.get('referenceTime')) is int and 0<q['referenceTime']<=now()+60
+                and type(q.get('samples')) is int and q['samples']>=0
+                and (q['samples']==0 and q.get('average') is None
+                     or q['samples']>0 and type(q.get('average')) is int and q['average']>0))
+
+    def needs_review(self,key,q):
+        p = self.products[key]
+        return (not q.get('samples') and q.get('referenceName')!=p['referenceName']
+                and any(n!=n.strip() or ' ·' in n for n in p.get('marketNames',[])))
+
+    def record_board(self,board):
+        rows = {}
+        for name, q in board['rows'].items():
+            p = self.exact.get(name)
+            if p:
+                rows[p['referenceName']] = snapshot_value(p,board['rows'])
+            else:
+                rows[name] = q
+        self.archive.record(dict(started=board['started'],rows=rows),self.market_day())
+
+    def record_single(self,key,q):
+        with self.guard:
+            key = self.redirects.get(key,key)
+            if key not in self.products or not (q.get('quoted') or q.get('noticeTime')):
+                return
+            q = merge(self.singles.get(key,{}),q)
+            if (type(q.get('low')) is int and q['low']>0 and type(q.get('count')) is int and
+                    q['count']>0 and type(q.get('quoted')) is int and 0<q['quoted']<=now()+60):
+                name = self.products[key]['referenceName']
+                self.archive.record(dict(started=q['quoted'],rows={name:q}),self.market_day(),single=True)
+            self.singles[key] = q
+
+    def summaries(self):
+        return {k:{field:v for field,v in q.items() if field not in ('prices','listingTime')}
+                for k,q in self.singles.items() if k in self.products}
+
 
     @staticmethod
     def market_day():
@@ -127,13 +188,17 @@ class Collector:
 
     def index_history(self, key, quote):
         with self.guard:
+            key = self.redirects.get(key,key)
+            if key not in self.products or quote.get('referenceTime',0)<self.references.get(key,{}).get('referenceTime',0):
+                return
+            self.history_failures.pop(key,None)
             self.references[key] = {k:quote[k] for k in
                 ('referenceTime','average','samples','high','bottom') if k in quote}
 
     @staticmethod
     def reference_day():
         # 中国时间 00:10 切换到新窗口。零点后已完成的新窗口无需再取一次。
-        return ((now()+8*3600-600)//86400)*86400 - 8*3600
+        return reference_day(now())
 
     @classmethod
     def current_history(cls, quote):
@@ -182,7 +247,18 @@ class Collector:
                 if name not in exact:
                     key = 'listed_' + hashlib.sha256(name.encode()).hexdigest()[:24]
                     products[key] = dict(name=name,referenceName=name,key=key)
+        self.exact = exact
+        self.redirects = {k:exact[v['name']]['key'] for k,v in items.items() if k not in products}
+        for name,p in exact.items():
+            old = 'listed_' + hashlib.sha256(name.encode()).hexdigest()[:24]
+            self.redirects[old] = p['key']
         self.products = products
+        for old in (self.singles.keys() | self.references.keys()) & self.redirects.keys():
+            new = self.redirects[old]
+            if old in self.singles:
+                self.record_single(new,self.singles.pop(old))
+            if old in self.references:
+                self.index_history(new,self.references.pop(old))
         self.icons = {v['icon'] for v in items.values() if v.get('icon')}
 
     def collect(self, group):
@@ -191,37 +267,67 @@ class Collector:
         started = now()
         progress('正在连接')
         print('start', group, flush=True)
-        new = {}
+        audit = dict(started=started,accepted=False)
         try:
             if group == 'catalog':
                 self.catalog_ready.clear()
-                updates = self.feed.exterior(progress, self.catalog)
+                old = self.boards.get(group,{})
+                reconcile = started-old.get('reconciled',0)>=86400
+                updates = self.feed.exterior(progress,self.catalog,reconcile=reconcile)
                 new = {k:v for k,v in updates.items() if k not in self.catalog}
-                for icon in sorted({v['icon'] for v in new.values()} - self.icons):
-                    self.get_icon(icon)
                 rows = self.catalog | new
+                pending = set(old.get('missingIcons',[])) | ({v['icon'] for v in new.values()}-self.icons)
+                for icon in sorted(pending)[:32]:
+                    try:
+                        self.get_icon(icon)
+                        pending.discard(icon)
+                    except (Unavailable,OSError,ValueError):
+                        pass
+                board = dict(started=started,finished=now(),rows=rows,missingIcons=sorted(pending),
+                             reconciled=started if reconcile else old.get('reconciled',0))
             else:
-                rows = self.feed.market(progress, publicity=group=='publicity')
+                rows = self.feed.market(progress,publicity=group=='publicity',audit=audit)
                 if group == 'market':
                     rows = {n:dict(low=q['low'],count=q['count']) for n,q in rows.items()}
-            board = dict(started=started,finished=now(),rows=rows)
-            if group == 'market':
-                self.archive.record(board,self.market_day())
-            publish(self.state / (group+'.json'),encode(board))
+                prior = self.boards[group]
+                audit['names'] = len(rows)
+                if collapsed(len(prior['rows']),len(rows)):
+                    # 下一独立轮次有相近覆盖及相同主体时，允许真实缩量。
+                    last = (self.rounds[group] or [{}])[-1]
+                    sample = sorted(rows)[:100]
+                    if not (last.get('candidate') and started>last['started'] and
+                            abs(len(rows)-last['names'])<=max(1,len(rows)//20) and
+                            len(set(last['candidate']) & rows.keys())>=len(last['candidate'])*.9):
+                        audit['candidate'] = sample
+                        raise Unavailable('覆盖锐减待下一轮确认')
+                    audit['confirmed'] = True
+                board = dict(started=started,finished=now(),rows=rows,audit=audit)
             with self.guard:
+                path = self.state/(group+'.json')
+                if path.exists() and started < self.boards[group]['started']:
+                    raise Unavailable('较早采集已过期')
+                audit.update(accepted=True,finished=board['finished'])
+                if group=='market':
+                    self.record_board(board)
+                publish(path,encode(board))
                 self.boards[group] = board
                 if group == 'catalog':
                     self.catalog = rows
                 if group != 'catalog' or new:
                     self.reindex()
-            progress('已更新')
+            progress('已更新' if not board.get('missingIcons') else '已更新，部分图标待重试')
             print('done',group,len(rows),flush=True)
         except Exception as exc:
+            audit.update(accepted=False,finished=now(),error=type(exc).__name__)
             progress('更新失败，保留上次结果')
             print('retained',group,type(exc).__name__,flush=True)
         finally:
             if group == 'catalog':
                 self.catalog_ready.set()
+            else:
+                with self.guard:
+                    self.rounds[group] = (self.rounds[group]+[audit])[-2:]
+                    publish(self.state/(group+'.rounds.json'),encode(self.rounds[group]))
 
     def schedule(self, group):
         # 服务滚动升级时尊重最近完整快照的启动时间。
@@ -236,7 +342,7 @@ class Collector:
                 self.wake[group].clear()
             started = time.monotonic()
             self.collect(group)
-            interval = 300 if group == 'catalog' and self.status[group] != '已更新' else 3600
+            interval = 300 if group == 'catalog' and '失败' in self.status[group] else 3600
             if group != 'catalog':
                 self.wake[group].clear()
             self.wake[group].wait(max(60,interval - (time.monotonic()-started)))
@@ -254,15 +360,18 @@ class Collector:
     def history(self, key, manual):
         with self.locks['history-'+key]:
             path = self.state / (key+'.history.json')
-            q = read(path) if path.exists() else {}
+            q = self.cached(path)
+            if not self.valid_history(q) or self.needs_review(key,q):
+                q = {}
             started = now()
             if not self.current_history(q) or (manual and started-q.get('referenceTime',0) >= 60):
                 try:
                     data = self.feed.reference(self.products[key]['referenceName'])
-                    q = dict(**data,referenceTime=started)
+                    q = dict(**data,referenceTime=started,referenceName=self.products[key]['referenceName'])
                     publish(path,encode(q))
                     self.index_history(key,q)
                 except Exception as exc:
+                    self.history_failures[key] = now()
                     print('history retained',type(exc).__name__,flush=True)
                     return dict(quote=q,failed=['参考价'])
             return dict(quote=q,failed=[])
@@ -272,7 +381,7 @@ class Collector:
         name, alt = product['name'], product['referenceName']
         with self.locks[key]:
             path = self.state / (key+'.json')
-            q = read(path) if path.exists() else {}
+            q = merge(self.singles.get(key,{}),self.cached(path))
             cutoff = now() - (10 if manual else 3600)
             failed = []
             def source(n):
@@ -286,7 +395,8 @@ class Collector:
                     q.update(noticeCount=count,noticeSource=source(n),noticeTime=now())
                 except Exception:
                     failed.append('公示')
-            if q.get('listingTime' if detail else 'quoted',0) <= cutoff:
+            if (q.get('listingTime' if detail else 'quoted',0) <= cutoff
+                    or detail and 'prices' not in q):
                 try:
                     n = name
                     sale = self.feed.listing(n,details=detail)
@@ -296,14 +406,14 @@ class Collector:
                         sale.pop('prices',None)
                     else:
                         sale['listingTime'] = now()
-                    q.update(**sale,quoted=now(),provider=source(n))
+                    q = merge(q,dict(**sale,quoted=sale.get('listingTime',now()),provider=source(n)))
                 except Exception:
                     failed.append('在售明细' if detail else '在售')
                     # 多页抓取期间挂牌有变化时，仍可独立更新首页总数与最低价。
                     if detail:
                         try:
                             sale = self.feed.listing(n,details=False)
-                            q.update(count=sale['count'],low=sale['low'],quoted=now(),provider=source(n))
+                            q = merge(q,dict(count=sale['count'],low=sale['low'],quoted=now(),provider=source(n)))
                         except Exception:
                             pass
             if detail:
@@ -311,6 +421,7 @@ class Collector:
                                                         'noticeCount','noticeTime','noticeSource')}
             if q:
                 publish(path,encode(q))
+                self.record_single(key,q)
             if not detail:
                 q = {f:q[f] for f in ('low','count','provider','quoted','noticeCount','noticeTime','noticeSource') if f in q}
             return dict(quote=q,failed=failed)
@@ -318,17 +429,11 @@ class Collector:
     def reply(self, request):
         op = request['op']
         if op == 'status':
-            return dict(status=self.status.copy(),boards={n:[v['finished'],len(v['rows'])]
+            return dict(status=self.status.copy(),rounds=self.rounds,historyFailures=len(self.history_failures),
+                         queue=self.queue_stats() if hasattr(self,'queue_stats') else {},boards={n:[v['finished'],len(v['rows'])]
                          for n,v in self.boards.copy().items()})
         if op in ('publicity','market','catalog'):
             manual = request.get('manual') is True
-            with self.guard:
-                if manual and now()-self.last_manual[op]>60:
-                    self.last_manual[op] = now()
-                    if op != 'catalog' or self.catalog_ready.is_set():
-                        if op == 'catalog':
-                            self.catalog_ready.clear()
-                        self.wake[op].set()
             # 旧版仍可读取完整快照。新版只接收内置目录之后追加的记录。
             incremental = op == 'catalog' and request.get('incremental') is True
             if incremental and (manual or op not in self.boards):

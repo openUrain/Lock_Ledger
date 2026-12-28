@@ -37,13 +37,13 @@ def earnings(period, anchor=None, size=None):
     with db.transaction(write=False) as conn:
         buys = conn.execute("""
             SELECT COUNT(*), COALESCE(SUM(amount(price,qty)),0), COALESCE(SUM(qty),0)
-            FROM buys WHERE buy_date >= ? AND buy_date < ?
+            FROM buys WHERE qty > 0 AND buy_date >= ? AND buy_date < ?
         """, span).fetchone()
         # 在累计成本分摊后才筛选日期，跨周期卖出仍与原流水逐分一致。
         sales = conn.execute(db.SALE_ENTRIES + """
-            SELECT sale_date, COUNT(*), SUM(gross_cents), SUM(qty), SUM(fee_cents),
+            SELECT trade_day, COUNT(*), SUM(gross_cents), SUM(qty), SUM(fee_cents),
                    SUM(gross_cents-fee_cents-cost_cents)
-            FROM entries WHERE sale_date >= ? AND sale_date < ? GROUP BY sale_date
+            FROM entries WHERE trade_day >= ? AND trade_day < ? GROUP BY trade_day
         """, (starts[-1].isoformat(), span[1])).fetchall()
     for sold, _, _, _, _, profit in sales:
         bucket, _ = bounds(period, date.fromisoformat(sold[:10]))

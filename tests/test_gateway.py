@@ -79,6 +79,7 @@ class SharedApiTests(TestCase):
 
     def test_market_daily_archive_survives_restart_and_expires(self):
         day = 25000
+        self.c.boards['market']['rows'] = {}  # 此用例从空档案开始，缩量保护另测
         def collect(offset, rows):
             with patch('collector.now',return_value=day*86400-28800+offset), patch.object(
                     self.c.feed,'market',return_value=rows):
@@ -104,3 +105,36 @@ class SharedApiTests(TestCase):
                 self.assertEqual(self.query(dict(op='daily',days=days))[0],400)
             self.assertEqual(self.query(dict(op='daily',days=[day],account='x'))[0],400)
             self.assertEqual(self.api.tasks.qsize(),0)
+
+    def test_expired_key_returns_one_failure_and_blocks_paths(self):
+        expired = 'listed_'+'b'*24
+        status,data = self.query(dict(op='focus',keys=[expired,self.key]))
+        self.assertEqual(status,200)
+        self.assertEqual(data['data'][expired]['state'],'invalid')
+        self.assertEqual(data['data'][self.key]['state'],'queued')
+        for key in ['../bad','商品名称','listed_zzzz',5,True]:
+            self.assertEqual(self.query(dict(op='focus',keys=[key]))[0],400)
+        self.assertEqual(self.query(dict(op='summary',keys=[self.key]))[0],400)
+        self.assertEqual(self.query(dict(op='summary'))[0],200)
+
+    def test_worker_failure_and_fallback_summary_remain_distinct(self):
+        import time
+        from collector import encode,publish
+        old = int(time.time())-5*86400
+        q = dict(low=77500,count=1,prices=[77500],quoted=old,listingTime=old,noticeTime=old,noticeCount=3)
+        publish(self.c.state/(self.key+'.json'),encode(q))
+        self.api = Gateway(self.c,workers=1)
+        req = dict(op='detail',keys=[self.key],manual=True)
+        with patch.object(self.c.feed,'publicity_count',side_effect=Unavailable()),patch.object(
+                self.c.feed,'listing',side_effect=[Unavailable(),dict(low=79900,count=2)]):
+            first = self.query(req)[1]['data'][self.key]
+            self.assertTrue(first['pending'])
+            self.api.tasks.join()
+            row = self.query(req)[1]['data'][self.key]
+            self.assertEqual(row['failed'],['公示','在售明细'])
+            self.assertEqual(row['quote']['low'],79900)
+            self.assertEqual(row['quote']['listingTime'],old)
+            self.assertNotIn('prices',row['quote'])
+            self.assertEqual(row['quote']['noticeTime'],old)
+            self.assertFalse(row['pending'])
+            self.assertEqual(self.query(dict(op='summary'))[1]['data']['singles'][self.key]['low'],79900)

@@ -12,7 +12,7 @@ import json
 ROOT = Path(__file__).resolve().parents[1]
 WHEEL = 'waitress-3.0.2-py3-none-any.whl'
 SHA = 'c56d67fd6e87c2ee598b76abdd4e96cfad1f24cacdea5078d382b1f9d7b5ed2e'
-FILES = ('daily_market.py','gateway.py','sources.py','public_catalog.py','collector.py','catalog/seed.json',
+FILES = ('quotes.py','daily_market.py','gateway.py','sources.py','public_catalog.py','collector.py','catalog/seed.json',
          'catalog/preview.json','catalog/publicity.json','ops/lock-ledger.service')
 INSTALL = r"""
 set -eu

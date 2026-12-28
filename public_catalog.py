@@ -10,32 +10,49 @@ def normalize(name):
     return text[:-1] if text.endswith('盒子') else text
 
 
+def clean(name):
+    return re.sub(r'\s*[·•・‧∙]\s*', '·', name.strip())
+
+
 def build_index(items, previous_names):
-    # 魔盒中部分披风兼有成衣和挂件编号，保留全部 ID，按平台在售全名共用行情。
+    # 先确定魔盒全名和有共同图号的成衣/部件，再匹配其他来源的唯一同名记录。
+    ordered = sorted(items.values(), key=lambda v: 2 if v['key'].startswith('listed_')
+                     else 1 if v['key'].startswith('goods_') else 0)
     by_name = {}
-    for entry in items.values():
-        by_name.setdefault(entry['name'], entry)
+    for entry in ordered:
+        by_name.setdefault(clean(entry['name']),entry)
     aliases, names = defaultdict(list), defaultdict(list)
     products, exact = {}, {}
-    for raw in items.values():
-        name = raw['name']
+    for raw in ordered:
+        name = clean(raw['name'])
         row = by_name[name]
         part = by_name.get(name + '·衣')
-        # 万宝楼按部件全名查，爱剑三按成衣全名查。必须同时有两类编号且图号相同。
-        if (row['kind'] == 'outfit' and part and part['kind'] == 'part'
-                and row['icon'] and part['icon'] == row['icon']):
+        if (row['kind']=='outfit' and part and part['kind']=='part'
+                and row['icon'] and part['icon']==row['icon']):
             row = part
         official = {'锦绣明辉(新)·衣':'锦绣明辉（新）·衣', '小饼·喵～':'小饼·喵~',
-                    '小饼·嘿～':'小饼·嘿~'}.get(row['name'], row['name'])
-        product = products.setdefault(row['key'],dict(row,name=official,aliases=[],referenceName=official))
+                    '小饼·嘿～':'小饼·嘿~'}.get(clean(row['name']),clean(row['name']))
+        product = products.get(row['key'])
+        # 不将两个已有独立挂牌的正式全名仅凭去掉标点强并。
+        if product is None and raw['key'].startswith('listed_'):
+            hits = {p['key']:p for p in names.get(normalize(name),[])}
+            if len(hits)==1:
+                candidate = next(iter(hits.values()))
+                if not raw['icon'] or not candidate['icon'] or candidate['icon']==raw['icon']:
+                    product = candidate
+        if product is None:
+            product = products[row['key']] = dict(row,name=official,aliases=[],referenceName=official,marketNames=[])
         if row is part:
             product['referenceName'] = official.removesuffix('·衣')
             exact[product['referenceName']] = product
             product['kind'] = 'outfit'
-        exact[name] = exact[official] = product
+        exact[raw['name']] = exact[name] = exact[official] = product
         names[normalize(name)].append(product)
-        terms = set(raw['aliases']) | previous_names.get(raw['key'], set()) | {name}
-        product['aliases'] = sorted((set(product['aliases']) | terms) - {official})
+        for label in (name,raw['name']):
+            if label not in product['marketNames']:
+                product['marketNames'].append(label)
+        terms = set(raw['aliases']) | previous_names.get(raw['key'], set()) | {name,raw['name']}
+        product['aliases'] = sorted((set(product['aliases']) | terms) - {product['name']})
         for term in terms:
             aliases[normalize(term)].append(product)
     return exact, products, names, aliases

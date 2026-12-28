@@ -19,7 +19,7 @@ PUBLIC_ID = re.compile(r'(?:[a-z]{2,24}_[0-9]{1,18}|listed_[0-9a-f]{24})')
 
 
 def request_body(op, params):
-    fields = {'daily':{'days'}, 'market':{'manual'}, 'publicity':{'manual'}, 'catalog':{'manual','incremental'},
+    fields = {'summary':set(), 'daily':{'days'}, 'market':{'manual'}, 'publicity':{'manual'}, 'catalog':{'manual','incremental'},
               'focus':{'manual','keys'}, 'history':{'manual','keys'}, 'detail':{'manual','keys'},
               'icon':{'number'}}
     if op not in fields or params.keys() - fields[op]:
@@ -65,10 +65,12 @@ class Relay:
             self.connections.add(conn)
         try:
             conn.request('POST','/api/v1/query',body,{'Content-Type':'application/json',
-                         'Accept-Encoding':'gzip','User-Agent':'LockLedger/1.3.7'})
+                         'Accept-Encoding':'gzip','User-Agent':'LockLedger/1.3.8'})
             response = conn.getresponse()
             if response.status in (429,503):
                 return None
+            if response.status == 400:
+                raise Unavailable('HTTP 400')
             if response.status != 200:
                 raise Unavailable('行情暂不可用，已保留缓存')
             raw = response.read(MAX_BYTES+1)
@@ -90,6 +92,7 @@ class Relay:
 
     def call(self, op, timeout=25, **params):
         body = request_body(op,params)
+        limit = min(timeout,180 if op in ('detail','history') else 25)
         with self.lock:
             if self.stopped.is_set():
                 raise Unavailable('已暂停')
@@ -97,12 +100,14 @@ class Relay:
             job = self.pending.setdefault(body,Future())
         if not owner:
             try:
-                return job.result(timeout=min(timeout,26))
+                return job.result(timeout=limit+1)
             except TimeoutError:
                 raise Unavailable('行情请求超时，已保留缓存') from None
         try:
-            end = time.monotonic()+min(timeout,25)
-            for delay in (0,3,4,6,8):
+            end = time.monotonic()+limit
+            for delay in (0,3,4,6,8) + (8,)*20:
+                if time.monotonic()+delay >= end:
+                    break
                 if self.stopped.wait(delay):
                     raise Unavailable('已暂停')
                 remaining = end-time.monotonic()

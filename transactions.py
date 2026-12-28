@@ -33,7 +33,13 @@ def valid_date(value, *, optional=False):
             raise ValueError
     except (ValueError, TypeError):
         raise ValueError("日期无效，请使用年-月-日格式。") from None
+    if value > today():
+        raise ValueError("交易日期不能晚于今天。")
     return value
+
+
+def today():
+    return date.today().isoformat()
 
 
 @lru_cache(maxsize=2048)
@@ -62,6 +68,7 @@ def save_buy(conn, account_id, item, unit, qty, server, buy_date, remark="", *, 
     item, server = item.strip(), server.strip()
     if not item:
         raise ValueError("请输入道具名。")
+    valid_date(buy_date, optional=account_id is None)
     qty = quantity(qty)
     unit = price(unit)
     check_amount(unit, qty)
@@ -74,6 +81,11 @@ def save_buy(conn, account_id, item, unit, qty, server, buy_date, remark="", *, 
         sold, count = conn.execute(
             "SELECT COALESCE(SUM(qty),0), COUNT(*) FROM sales WHERE buy_id=?", (bid,)
         ).fetchone()
+        if count:
+            first = conn.execute("SELECT MIN(COALESCE(NULLIF(sale_date,''),substr(sale_time,1,10))) "
+                                 "FROM sales WHERE buy_id=? AND qty>0",(bid,)).fetchone()[0]
+            if first and buy_date > first:
+                raise ValueError(f"买入日期不能晚于首次卖出日 {first}。")
         if count and (item, server, account_id) != (old["item"], old["server"], old["account_id"]):
             raise ValueError("该批次已有卖出，不能修改道具、区服或账号。")
         if qty < sold:
@@ -81,7 +93,6 @@ def save_buy(conn, account_id, item, unit, qty, server, buy_date, remark="", *, 
     if account_id is not None and not conn.execute(
             "SELECT 1 FROM accounts WHERE id=? AND server=?", (account_id, server)).fetchone():
         raise ValueError("账号与区服不匹配，请重新选择。")
-    valid_date(buy_date, optional=account_id is None)
     args = (account_id, item, unit, qty, server, buy_date, remark)
     if bid is None:
         return conn.execute(
@@ -92,7 +103,8 @@ def save_buy(conn, account_id, item, unit, qty, server, buy_date, remark="", *, 
     return bid
 
 
-def plan_sale(conn, account_id, item, server, unit, qty, rate):
+def plan_sale(conn, account_id, item, server, unit, qty, rate, sale_date):
+    valid_date(sale_date)
     if account_id is not None:
         account_id = quantity(account_id)
     qty, unit = quantity(qty), price(unit)
@@ -105,12 +117,13 @@ def plan_sale(conn, account_id, item, server, unit, qty, rate):
     rows = conn.execute("""
         SELECT b.id, b.qty - COALESCE((SELECT SUM(s.qty) FROM sales s WHERE s.buy_id=b.id),0) AS available
         FROM buys b WHERE b.account_id IS ? AND b.server=? AND b.item=?
+          AND b.qty > 0 AND b.buy_date <= ?
         ORDER BY b.buy_date, b.id
-    """, (account_id, server, item)).fetchall()
+    """, (account_id, server, item, sale_date)).fetchall()
     rows = [row for row in rows if row['available'] > 0]
     total = sum(row["available"] for row in rows)
     if total < qty:
-        raise ValueError(f"所选账号库存不足，剩余 {total} 件。请刷新后重试。")
+        raise ValueError(f"截至 {sale_date}，所选账号可售库存不足，仅有 {total} 件。")
     left = qty
     batches = []
     for row in rows:
@@ -121,12 +134,13 @@ def plan_sale(conn, account_id, item, server, unit, qty, rate):
             break
     gross = sum(cents(unit, n) for _, n in batches)
     fee = sum(cents(unit, n, rate) for _, n in batches)
-    return {"batches": batches, "remain": total - qty, "price": unit, "tax_rate": rate,
+    return {"sale_date": sale_date, "batches": batches, "remain": total - qty, "price": unit, "tax_rate": rate,
             "gross": gross / 100, "fee": fee / 100, "net": (gross - fee) / 100}
 
 
 def record_sale(conn, plan, sale_date, remark):
-    valid_date(sale_date)
+    if valid_date(sale_date) != plan["sale_date"]:
+        raise ValueError("卖出日期已变化，请重新预览。")
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     ids = []
     for bid, take in plan["batches"]:

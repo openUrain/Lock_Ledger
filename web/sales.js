@@ -22,7 +22,7 @@ function renderSales() {
     || (s.server || '').toLowerCase().includes(kw)
     || (s.account || '').toLowerCase().includes(kw)
     || (s.remark || '').toLowerCase().includes(kw)
-    || (s.sale_time || s.sale_date || '').toLowerCase().includes(kw)
+    || (s.trade_day || s.sale_date || '').toLowerCase().includes(kw)
   ) : rows;
   paginate('tx-table', ranked('tx-table',filtered,r => r.profit), page => renderTransactions(page, kw), {key:JSON.stringify([kw,rankKey('tx-table')])});
 }
@@ -34,7 +34,7 @@ function renderTransactions(filtered, kw) {
     const netPrice = s.qty ? s.net / s.qty : 0;
     const profit = s.profit;
     return `<tr data-id="${s.id}">
-      <td>${esc(s.sale_time || s.sale_date)}</td>
+      <td title="录入时间 ${esc(s.sale_time || '未知')}">${esc(s.trade_day || s.sale_date || '—')}</td>
       <td>${itemLabel(s.item, s.account, s.server)}</td>
       <td>${serverLabel(s.server)}<span class="tx-account">${accountLabel(s.account)}</span></td>
       <td class="num">${fmtUnit(s.buy_price)}</td>
@@ -69,7 +69,7 @@ function openSell() {
   $('sell-qty').value = 1;
   $('sell-tax').checked = false;
   $('sell-remark').value = '';
-  $('sell-date').value = today();
+  $('sell-date').max = $('sell-date').value = today();
   sellTotal();
   openModal('modal-sell');
 }
@@ -82,7 +82,7 @@ function sellInput() {
   const t = state.sellTarget;
   return { item: t.item, server: t.server, account_id: t.account_id,
     qty: Number($('sell-qty').value), price: $('sell-price').valueAsNumber,
-    tax_rate: $('sell-tax').checked ? 0.05 : 0 };
+    sale_date: $('sell-date').value, tax_rate: $('sell-tax').checked ? 0.05 : 0 };
 }
 
 function sellTotal() {
@@ -107,7 +107,7 @@ function sellTotal() {
         result.innerHTML += `<span class="split-note">分 ${plan.batches.length} 条流水记录，手续费逐条计算。</span>`;
       }
     } catch (e) {
-      if (id === quoteId) invalid('sell-qty', e.message);
+      if (id === quoteId) invalid(e.message.includes('日期') || e.message.includes('截至') ? 'sell-date' : 'sell-qty', e.message);
     } finally {
       if (id === quoteId) save.disabled = false;
     }
@@ -128,7 +128,7 @@ async function saveSell() {
   }
   try {
     await api('/api/sales', 'POST', {
-      ...input, batches: quote.plan.batches, sale_date: $('sell-date').value, remark: $('sell-remark').value,
+      ...input, batches: quote.plan.batches, remark: $('sell-remark').value,
     });
     closeModal('modal-sell');
     await refreshAfterWrite();
@@ -144,7 +144,7 @@ async function delSale() {
   if (!tr) return toast('请先选择一行', true);
   const record = salesRows.find(s => s.id === Number(tr.dataset.id));
   if (!record) return toast('记录已更新，请刷新后重试。', true);
-  if (!await ask('删除这笔卖出？', `${record.item} · ${record.server} · ${accountText(record.account)} · ${record.sale_time || record.sale_date}\n将回补 ${record.qty} 件库存，并重新计算盈亏。`, '删除并回补')) return;
+  if (!await ask('删除这笔卖出？', `${record.item} · ${record.server} · ${accountText(record.account)} · ${record.trade_day || record.sale_date}\n将回补 ${record.qty} 件库存，并重新计算盈亏。`, '删除并回补')) return;
   try {
     await api('/api/sales/' + tr.dataset.id, 'DELETE');
     await refreshAfterWrite();

@@ -116,3 +116,23 @@ class ActiveStock(LedgerCase):
         self.assertEqual(self.exported()[0]['库存数量'], '3')
         db.delete_sale(sale)
         self.assertEqual(self.exported()[0]['库存数量'], '5')
+
+    def test_csv_preserves_aggregated_cost_and_rejects_conflict(self):
+        import ledger_import
+        self.buy(self.a,199,100)
+        self.buy(self.a,1,101)
+        payload = dict(csv=self.get('inventory/export'),mode='replace')
+        report = ledger_import.preview('inventory',payload)
+        self.assertEqual(report['errors'],[])
+        ledger_import.commit('inventory',dict(payload,receipt=report['receipt']))
+        self.assertEqual(db.inventory('all')[0]['remain'],200)
+        self.assertEqual(db.stats_overview()['remain_cost'],20001)
+        db.sell_fifo('石头','梦江南',120,51,db.today(),account_id=self.a)
+        stats = db.stats_overview()
+        self.assertEqual(round((stats['sold_cost']+stats['remain_cost'])*100),2000100)
+        payload['csv'] = '道具,账号,区服,单价,总价,数量\n石头,A,梦江南,100.00,20001,200\n'
+        self.assertEqual(ledger_import.preview('inventory',payload)['errors'],[])
+        payload['csv'] += '石头,A,梦江南,100,20100,200\n'
+        bad = ledger_import.preview('inventory',payload)
+        self.assertEqual(bad['errors'][0]['line'],3)
+        self.assertNotIn('receipt',bad)

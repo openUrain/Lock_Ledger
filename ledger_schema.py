@@ -130,19 +130,44 @@ def _verify_original(conn, path, columns):
                     break
 
 
+def backup_settings(folder, stem):
+    files = [folder/name for name in ('market.sqlite','window-preferences.json',
+                                      'table-preferences.json','account-defaults.json')]
+    present = [p for p in files if p.is_file()]
+    if not present:
+        return
+    target = folder/'backups'/(stem+'-settings')
+    # 文件名含版本点号，直接追加临时后缀，保留唯一标识。
+    temp = target.with_name(target.name+'.partial')
+    temp.mkdir(parents=True)
+    for path in present:
+        dest = temp/path.name
+        if path.suffix=='.sqlite':
+            with closing(_readonly(path)) as src, closing(sqlite3.connect(dest)) as dst:
+                src.backup(dst)
+                _check(dst)
+                if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0]!='delete':
+                    raise OSError("行情备份未完成。")
+        else:
+            raw = path.read_bytes()
+            dest.write_bytes(raw)
+            if dest.read_bytes()!=raw:
+                raise OSError("偏好文件备份校验失败。")
+    os.replace(temp,target)
+
+
 def before_install(database):
     """安装前只检查原库并备份。表结构变更留给首次正常启动的事务。"""
     path = Path(database).resolve()
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=1)) as conn:
-        # 锁住写入直到独立备份完成，退出时关闭连接，原库没有提交操作。
         conn.execute("BEGIN IMMEDIATE")
         _check(conn)
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         columns = _columns(conn, tables)
-        saved = backup(database, "before-install-1.3.7")
+        saved = backup(database, "before-install-1.3.8")
         _verify_original(conn, saved, columns)
+        backup_settings(path.parent,Path(saved).stem)
         return Path(saved)
-
 
 def initialize(conn, database, *, new_file):
     # 禁用 executescript 的隐式提交。DDL、旧列回填和结果校验共享同一写事务。

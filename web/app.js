@@ -158,7 +158,7 @@ function bindEvents() {
   bindAction('btn-detail-del', () => deleteBuy(state.detailRows.find(b => b.id === state.detailSelected)));
 
   ['buy-price', 'buy-qty'].forEach((id) => $(id).addEventListener('input', buyTotal));
-  ['sell-price', 'sell-qty'].forEach((id) => $(id).addEventListener('input', sellTotal));
+  ['sell-price', 'sell-qty', 'sell-date'].forEach((id) => $(id).addEventListener('input', sellTotal));
   $('sell-tax').addEventListener('change', sellTotal);
 
   $('buy-account').addEventListener('change', () => updateBuyZoneServer(''));

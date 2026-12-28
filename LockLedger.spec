@@ -50,4 +50,4 @@ coll = COLLECT(
 guard = Analysis(['setup_guard.py'], pathex=[], binaries=[], datas=[], hiddenimports=[],
                  excludes=['webview', 'openpyxl', 'tkinter', 'numpy', 'PIL'])
 guard_exe = EXE(PYZ(guard.pure), guard.scripts, guard.binaries, guard.datas, [],
-                name='LockLedgerBackup', console=True, upx=False, icon=['icon.ico'])
+                name='LockLedgerBackup', console=True, version='release_version_info.txt', upx=False, icon=['icon.ico'])

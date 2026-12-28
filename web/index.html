@@ -110,6 +110,7 @@
     <div class="inventory-sheet">
       <div class="toolbar">
         <h1>库存管理</h1>
+          <button id="date-warnings" type="button" class="btn" hidden></button>
         <div class="tb-right">
           <button class="btn btn-primary" id="btn-buy">买入</button>
           <button class="btn btn-danger" id="btn-sell">卖出</button>
@@ -177,7 +178,7 @@
     <div class="table-wrap">
       <table class="table clickable" id="tx-table">
         <thead><tr>
-          <th>交易时间</th><th>道具名</th><th>服务器</th><th class="num">买入单价</th><th class="num">税后单价</th><th class="num">数量</th><th class="num">手续费</th><th class="num" data-order="profit">收益</th><th class="num">剩余库存</th><th>备注</th>
+          <th data-column="交易时间" title="悬停日期查看录入时间">交易日期</th><th>道具名</th><th>服务器</th><th class="num">买入单价</th><th class="num">税后单价</th><th class="num">数量</th><th class="num">手续费</th><th class="num" data-order="profit">收益</th><th class="num">剩余库存</th><th>备注</th>
         </tr></thead>
         <tbody></tbody>
       </table>

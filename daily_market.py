@@ -54,7 +54,7 @@ class Archive:
             conn.executescript(SCHEMA)
             save(conn, [], today)
 
-    def record(self, board, today):
+    def record(self, board, today, *, single=False):
         ts = board['started']
         day = beijing_day(ts)
         if not today-WINDOW < day <= today:
@@ -64,7 +64,7 @@ class Archive:
             old = conn.execute('SELECT payload FROM market_days WHERE day=?',(day,)).fetchone()
             rows = json.loads(old[0]) if old else {}
             for name,q in board['rows'].items():
-                if name not in rows or ts >= rows[name][2]:
+                if name not in rows or ts > rows[name][2] or (single and ts == rows[name][2]):
                     rows[name] = [q['low'],q['count'],ts]
             save(conn,[encode_day(day,rows)],today)
 

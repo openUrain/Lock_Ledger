@@ -66,9 +66,11 @@ class IncrementalIcons(TestCase):
             with patch.object(later.feed,'exterior',return_value=more),patch.object(
                     later,'get_icon',side_effect=Unavailable('中断')):
                 later.collect('catalog')
-            self.assertEqual(later.reply(dict(op='catalog'))['board'], current)
+            latest = later.reply(dict(op='catalog'))['board']
+            self.assertEqual(latest['rows'],current['rows'] | more)
+            self.assertEqual(latest['missingIcons'],[999994])
             client = Relay()
             with patch.object(client,'call',side_effect=lambda op,**params:later.reply(dict(op=op,**params))):
                 result = client.exterior(lambda _:None)
-                self.assertEqual(set(result), set(data) - {original['key']})
-                self.assertEqual(client.catalog_time, current['finished'])
+                self.assertEqual(set(result), set(data) - {original['key']} | set(more))
+                self.assertEqual(client.catalog_time, latest['finished'])

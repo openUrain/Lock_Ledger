@@ -155,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
             start = b'<body class="light" data-start-theme="light">' if host.light else b'<body data-start-theme="dark">'
             body = body.replace(b"<body>", start, 1)
         if path == "/settings.html" and getattr(self.server, "preview", False):
-            body = body.replace("版本 1.3.7</p>".encode(), "版本 1.3.7 · 默认区服预览</p>".encode())
+            body = body.replace("版本 1.3.8</p>".encode(), "版本 1.3.8 · 默认区服预览</p>".encode())
         if path == "/index.html" and getattr(self.server, "preview", False):
             body = body.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-preview-tab="accounts">', 1)
             body = body.replace("<title>Lock账本</title>".encode(), "<title>Lock账本 · 功能预览</title>".encode())
@@ -230,6 +230,7 @@ class Handler(BaseHTTPRequestHandler):
             send_json(self, {
                 "zones": db.ZONES,
                 **db.stock_options(),
+                "dateWarnings": db.date_warnings(),
                 "accounts": accounts,
             })
             return
@@ -271,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
                         qty=data["qty"], tax_rate=data.get("tax_rate", 0),
                         account_id=data["account_id"])
             if path.endswith("/preview"):
-                send_json(self, db.sale_preview(**args))
+                send_json(self, db.sale_preview(**args,sale_date=data.get("sale_date")))
             else:
                 result = db.sell_fifo(**args, sale_date=data["sale_date"], remark=data.get("remark", ""),
                                       expected_batches=data.get("batches"), details=True)
@@ -351,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
             rows = []
             for r in db.inventory("all"):
                 rows.append([r["item"], r["label"] or "", r["account"] or "",
-                             round(r["price"], 2), round(r["remain_cost"], 2),
+                             r["price"], r["remain_cost"],
                              r["remain"], r["remark"] or ""])
             send_csv(self, "inventory.csv",
                      ["道具名称", "区服", "账户", "单价", "总价", "库存数量", "备注"], rows)

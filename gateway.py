@@ -5,6 +5,11 @@ from http import HTTPStatus
 import json
 import logging
 import queue
+import re
+from collections import Counter
+from quotes import merge, snapshot_quote
+
+PUBLIC_ID = re.compile(r"(?:[a-z]{2,24}_[0-9]{1,18}|listed_[0-9a-f]{24})")
 import threading
 import time
 
@@ -16,7 +21,9 @@ def validate(req, collector):
     allowed = {'op', 'manual'}
     if type(req.get('manual', False)) is not bool:
         raise ValueError
-    if op == 'catalog':
+    if op == 'summary':
+        allowed = {'op'}
+    elif op == 'catalog':
         allowed.add('incremental')
         if type(req.get('incremental', False)) is not bool:
             raise ValueError
@@ -33,7 +40,8 @@ def validate(req, collector):
         keys = req.get('keys')
         if type(keys) is not list or not 1 <= len(keys) <= (8 if op == 'focus' else 1):
             raise ValueError
-        if any(type(k) is not str or not 1 <= len(k) <= 80 or k not in collector.products for k in keys):
+        if any(type(k) is not str or not PUBLIC_ID.fullmatch(k) or
+               (op!='focus' and collector.redirects.get(k,k) not in collector.products) for k in keys):
             raise ValueError
         if len(set(keys)) != len(keys):
             raise ValueError
@@ -75,47 +83,84 @@ class Gateway:
         self.c = collector
         self.budget = Budget()
         self.tasks = queue.PriorityQueue(48)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.inflight = set()
         self.after = {}
         self.snapshot = {}
+        self.failed = {}
+        self.active = set()
+        self.counts = Counter()
+        self.since = {}
+        self.c.queue_stats = self.stats
         for _ in range(workers):
             threading.Thread(target=self.work, daemon=True).start()
 
+    def stats(self):
+        with self.lock:
+            return dict(counts=dict(self.counts),waiting=self.tasks.qsize(),active=len(self.active),
+                        oldest=min(self.since.values(),default=None),
+                        failures=[k for tag,k in self.failed if tag=='history'][:20])
+
     def work(self):
         while True:
-            _, tag = self.tasks.get()
-            op, key = tag
+            _,tag = self.tasks.get()
+            op,key = tag
+            with self.lock:
+                self.active.add(tag)
+            errors = []
             try:
                 if op == 'history':
-                    self.c.history(key, False)
+                    errors = self.c.history(key, False)['failed']
                 elif op == 'icon':
                     self.c.get_icon(key)
                 else:
-                    self.c.fetch(key, True, True)
+                    errors = self.c.fetch(key, True, True)['failed']
             except Exception as exc:
-                print('query retained', op, type(exc).__name__, flush=True)
+                errors = ['参考价' if op=='history' else '图标' if op=='icon' else '在售明细']
+                print('query retained',op,type(exc).__name__,flush=True)
             finally:
                 with self.lock:
+                    self.active.discard(tag)
                     self.inflight.discard(tag)
-                    self.after[tag] = time.monotonic() + (60 if op == 'detail' else 30)
+                    self.since.pop(tag,None)
+                    self.after[tag] = time.monotonic() + (60 if op=='detail' else 30)
+                    self.counts[op+('Failed' if errors else 'Done')] += 1
+                    if errors:
+                        self.failed[tag] = errors
+                    else:
+                        self.failed.pop(tag,None)
                 self.tasks.task_done()
 
     def enqueue(self, op, key, priority=0):
-        tag = (op, key)
+        tag = (op,key)
         with self.lock:
-            if tag in self.inflight or self.after.get(tag, 0) > time.monotonic():
-                return
-            if priority and self.tasks.qsize() >= 32:
-                return
-            try:
-                self.tasks.put_nowait((priority, tag))
-                self.inflight.add(tag)
-            except queue.Full:
-                pass
+            if tag in self.inflight:
+                return 'running' if tag in self.active else 'queued'
+            if self.after.get(tag,0)>time.monotonic():
+                return 'failed' if tag in self.failed else 'cooldown'
+            if not priority or self.tasks.qsize()<32:
+                try:
+                    self.tasks.put_nowait((priority,tag))
+                    self.inflight.add(tag)
+                    self.since[tag] = int(time.time())
+                    self.counts[op+'Queued'] += 1
+                    return 'queued'
+                except queue.Full:
+                    pass
+            self.counts[op+'Deferred'] += 1
+            return 'deferred'
+
+    def summary(self):
+        with self.c.guard:
+            return dict(references=self.c.references.copy(),singles=self.c.summaries(),
+                        dailyVersions=self.c.archive.versions(self.c.market_day()),
+                        coverage=dict(total=len(self.c.products),failed=len(self.c.history_failures),
+                            current=sum(self.c.current_history(q) for q in self.c.references.values())))
 
     def query(self, req, op):
         c = self.c
+        if op == 'summary':
+            return self.summary()
         if op == 'daily':
             return c.archive.read(req['days'],c.market_day())
         if op in ('catalog', 'publicity', 'market'):
@@ -127,9 +172,7 @@ class Gateway:
                 board = dict(board, rows={k:v for k,v in board['rows'].items() if k not in c.seed})
             data = dict(board=board, status=c.status.get(op, '已更新'))
             if op == 'market':
-                with c.guard:
-                    data['references'] = c.references.copy()
-                data['dailyVersions'] = c.archive.versions(c.market_day())
+                data.update(self.summary())
             return data
         if op == 'icon':
             n = req['number']
@@ -138,37 +181,43 @@ class Gateway:
                 return None
             return dict(image=c.get_icon(n))
         results = {}
-        for key in req['keys']:
-            history = op == 'history'
-            path = c.state / (key + ('.history.json' if history else '.json'))
-            q = json.loads(path.read_bytes()) if path.exists() else {}
-            if op == 'focus':
-                q = {k:v for k,v in q.items() if k not in ('prices','listingTime')}
-                # 单品明细缺失时也能直接读取已完成的公示和在售快照。
-                product = c.products[key]
-                for source, stamp in (('market','quoted'), ('publicity','noticeTime')):
-                    board = c.boards.get(source)
-                    if not board or not board['rows'] or board['started'] <= q.get(stamp,0):
-                        continue
-                    rows = board['rows']
-                    value = rows.get(product['referenceName'],rows.get(product['name']))
-                    if source == 'market':
-                        q.update(low=value['low'] if value else None, count=value['count'] if value else 0,
-                                 provider='爱剑三 · 万宝楼在售快照', quoted=board['started'])
-                    else:
-                        q.update(noticeCount=value if value is not None else 0,
-                                 noticeSource='爱剑三 · 万宝楼公示快照', noticeTime=board['started'])
-                if not c.current_history(c.references.get(key,{})):
-                    self.enqueue('history', key, 1)
-                q.update(c.references.get(key, {}))
-            elif history:
-                if not c.current_history(q):
-                    self.enqueue(op, key)
-            elif q.get('listingTime', 0) < time.time() - (60 if req.get('manual') else 3600):
-                self.enqueue(op, key)
-            if op != 'focus' and not q:
+        for requested in req['keys']:
+            key = c.redirects.get(requested,requested)
+            if key not in c.products:
+                results[requested] = dict(quote={},failed=['编号失效'],pending=False,state='invalid')
+                continue
+            operation = 'history' if op=='focus' else op
+            tag = operation,key
+            history = c.references.get(key,{})
+            if op=='history':
+                q = c.cached(c.state/(key+'.history.json'))
+                if not c.valid_history(q) or c.needs_review(key,q):
+                    q = {}
+            else:
+                q = merge(c.singles.get(key,{}),c.cached(c.state/(key+'.json')))
+                if op=='focus':
+                    for source in ('market','publicity'):
+                        board = c.boards.get(source)
+                        if board and board['rows']:
+                            q = merge(q,snapshot_quote(c.products[key],board,source=='publicity'))
+                    q = {k:v for k,v in q.items() if k not in ('prices','listingTime')}
+                    q.update(history)
+            with self.lock:
+                if operation=='history' and c.current_history(history) and (op=='focus' or q):
+                    state = 'complete' if history.get('samples') else 'empty'
+                    self.failed.pop(tag,None)
+                elif operation=='detail' and tag not in self.inflight and tag not in self.failed and (
+                        'prices' in q and q.get('listingTime',0)>=time.time()-(60 if req.get('manual') else 3600)):
+                    state = 'complete' if q.get('count') else 'empty'
+                else:
+                    state = self.enqueue(operation,key,int(op=='focus'))
+                    if state=='cooldown':
+                        state = 'complete' if q else 'deferred'
+                failed = list(self.failed.get(tag,[])) if state=='failed' else []
+            if not q and op!='focus' and state in ('queued','running','deferred'):
                 return None
-            results[key] = dict(quote=q, failed=[], pending=(op,key) in self.inflight)
+            results[requested] = dict(quote=q,failed=failed,pending=state in ('queued','running'),
+                                      state=state,canonical=key)
         return results
 
     def __call__(self, env, start_response):
@@ -200,7 +249,7 @@ class Gateway:
                 return send(400)
             req = json.loads(env['wsgi.input'].read(size).decode('utf8'), object_pairs_hook=unique_fields)
             op = validate(req, self.c)
-            if not self.budget.accept(client, 3 if op in ('market','catalog','detail','daily') else 1):
+            if not self.budget.accept(client, 3 if op in ('market','catalog','detail','daily','summary') else 1):
                 return send(429)
             if op in ('market','catalog','publicity'):
                 cache_key = (op,req.get('incremental',False))

@@ -22,8 +22,9 @@ const report = e => toast(e.message, true);
 const action = (name, fn) => $(name).addEventListener('click', () => fn().catch(report));
 const info = (label, val) => '<div><dt>' + label + '</dt><dd>' + val + '</dd></div>';
 const issue = job => job.error || JSON.parse(job.info || '{}').noticeError || '';
+const referenceLabel = r => money(r.average) + (r.staleReference ? '（过期 ' + timeLabel(r.referenceTime).split(' ')[0] + '）' : '');
 const noticeLabel = row => row.noticeCount == null ? '暂无公示数据' :
-  row.noticeSource + '　' + timeLabel(row.noticeTime);
+  (row.noticeSource || '公示') + '　' + timeLabel(row.noticeTime);
 const lists = {};
 let holdings = [];
 let totals;
@@ -98,7 +99,7 @@ function drawList(page) {
     const conditions = row.rules.filter(r => r.enabled);
     const summary = conditions.length ? conditions.length + ' 条启用' : (row.rules.length ? '已关闭' : '未设置');
     const tail = watch ?
-      numeric([money(row.average), movement(row,'dailyChange'), movement(row,'weeklyChange')]) + '<td class="num">' +
+      numeric([referenceLabel(row), movement(row,'dailyChange'), movement(row,'weeklyChange')]) + '<td class="num">' +
         button(summary,'data-detail="' + esc(row.key) + '"') + '</td>' :
       '<td class="num" title="' + esc(noticeLabel(row)) + '">' + (row.noticeCount ?? '—') + '</td>' +
       '<td class="num">' + (row.count ?? '—') + '</td><td class="num fineprint" title="' +
@@ -185,8 +186,11 @@ function jobLabels(status) {
   $('market-refresh').textContent = basic.progress ? '正在刷新' : '刷新全部行情';
   document.querySelectorAll('.progress-note').forEach(node => {
     const cached = JSON.parse(basic.info || '{}');
-    node.textContent = (basic.progress || issue(basic) || history) + '　万宝楼在售快照　' + timeLabel(cached.marketTime || basic.success);
-    node.title = cached.publicityTime ? '公示快照　' + timeLabel(cached.publicityTime) : '';
+    const coverage = cached.coverage;
+    const reference = coverage ? '　参考价已查 ' + coverage.current + '/' + coverage.total + '，失败 ' + coverage.failed : '';
+    node.textContent = (basic.progress || issue(basic) || cached.legacy || history) +
+      '　在售 ' + timeLabel(cached.marketTime) + '　公示 ' + timeLabel(cached.publicityTime);
+    node.title = '分时采集，公示与在售数量不可相加。' + reference + (cached.legacy || '');
   });
 }
 
@@ -204,7 +208,8 @@ async function renderDetail() {
   const id = ++detailSequence;
   const {rows:[r],status} = await get('detail', key);
   if (id !== detailSequence || key !== detailKey) return;
-  const job = status.jobs['detail:' + key];
+  detailKey = r.key;
+  const job = status.jobs['detail:' + r.key] || {};
   const position = $('market-body').querySelector('.history-plot')?.readPosition?.();
   $('detail-heading').textContent = r.name;
   const prices = (r.prices || []).map(p => '<li>' + money(p) + '</li>').join('');
@@ -213,16 +218,16 @@ async function renderDetail() {
     button('刷新当前外观','id="detail-refresh"' + (job.progress ? ' disabled' : ''),'btn') +
     '</div><dl class="quote-grid">' + info('在售最低',money(r.low)) +
     info('公示数量',r.noticeCount ?? '—') + info('在售数量',r.count ?? '—') +
-    info('参考均价',money(r.average)) + info('参考最高价',money(r.high)) + info('参考最低价',money(r.bottom)) +
+    info('参考均价',referenceLabel(r)) + info('参考最高价',money(r.high)) + info('参考最低价',money(r.bottom)) +
     '</dl><div class="fineprint">公示　' + esc(noticeLabel(r)) + '　　在售　' +
     esc(r.provider || '挂牌') + '　' + timeLabel(r.quoted) +
     '<br>爱剑三 W 类记录' + (r.referenceName && r.referenceName !== r.name ? '「' + esc(r.referenceName) + '」' : '') +
     ' · 近 30 个完整自然日' + (r.samples == null ? '' : ' · ' + r.samples + ' 条样本') + '　' + timeLabel(r.referenceTime) +
-    '<br>参考记录未经逐笔成交核实。成交统计与热度暂缺，补值仅用于绘图。</div>' +
+    '<br>在售与公示分时采集，件数不可相加。参考记录未经逐笔成交核实。成交统计与热度暂缺，补值仅用于绘图。</div>' +
     '<section class="price-history"></section>' +
-    '<h3>在售明细 <small>万宝楼　' + timeLabel(r.listingTime) + '</small></h3>' +
+    '<h3>在售明细 <small>万宝楼　' + (r.listingTime && !r.prices ? '上次完整采集 ' : '') + timeLabel(r.listingTime) + '</small></h3>' +
     (prices ? '<ul class="prices">' + prices + '</ul>' :
-      '<p class="fineprint">' + (r.listingTime ? '暂无在售挂牌' : '尚无明细') + '</p>');
+      '<p class="fineprint">' + (r.prices && r.count === 0 ? '暂无在售挂牌' : job.progress ? '正在采集完整明细' : '本轮尚无完整明细') + '</p>');
   drawTrend($('market-body').querySelector('.price-history'),r,position);
   renderRules(r);
 }
@@ -283,7 +288,7 @@ async function check() {
       lastEvent = status.latest;
     }
     if (old && old.version !== status.version) await refreshArt();
-    if (old && (old.revision !== status.revision || old.marketDay !== status.marketDay)) {
+    if (old && (old.revision !== status.revision || old.marketDay !== status.marketDay || old.referenceDay !== status.referenceDay)) {
       const page = active();
       if (['watch','market','holdings','events'].includes(page)) await pages[page]();
       if (currentBatch && $('market-dialog').open) {
@@ -295,7 +300,7 @@ async function check() {
     if (detailKey && status.jobs['detail:' + detailKey]) {
       const job = status.jobs['detail:' + detailKey];
       if (job.progress !== old?.jobs['detail:' + detailKey]?.progress) await renderDetail();
-      if (!job.progress && Date.now()/1000 - Math.max(job.attempt || 0,job.success || 0) >= 3600) {
+      if (!job.progress && Date.now()/1000 - Math.max(job.attempt || 0,job.success || 0) >= (issue(job) ? 60 : 3600)) {
         await refresh('detail',false);
       }
     }

@@ -47,7 +47,7 @@ class Analytics(LedgerCase):
 
     def test_period_uses_original_cents_and_sale_date(self):
         self.buy(self.a, 3, 1.005, '2024-01-03')
-        self.buy(self.b, 4, 3, '2024-02-02')
+        self.buy(self.b, 4, 3, '2024-02-01')
         db.sell_fifo('石头','梦江南',4.1,1,'2024-01-31',.05,account_id=self.a)
         db.sell_fifo('石头','梦江南',2.3,2,'2024-02-01',account_id=self.a)
         db.sell_fifo('石头','梦江南',1,1,'2024-02-01',.05,account_id=self.b)
@@ -206,7 +206,7 @@ class MarketTests(LedgerCase):
         db.add_buy(self.c,'金发·璨月蝶心',200,1,'长安城','2025-12-21')
         self.buy(self.b,2,300,name='私人外观')
         db.sell_fifo('狐金','梦江南',130,1,'2026-01-04',.05,account_id=self.a)
-        self.m.store({self.key:dict(low=18000,average=14500)})
+        self.m.store({self.key:dict(low=18000,average=14500,referenceTime=int(time.time()))})
         r = self.m.view('holdings')
         self.assertEqual(r['totals']['cost'],105000)
         self.assertEqual(r['totals']['low'],dict(covered=3,cost=45000,value=51300))
@@ -220,7 +220,7 @@ class MarketTests(LedgerCase):
     def test_tax_rounded_per_batch_not_per_unit(self):
         self.buy(self.a,3,5,name='狐金')
         self.buy(self.b,1,6,name='狐金')
-        self.m.store({self.key:dict(low=1010,average=950)})
+        self.m.store({self.key:dict(low=1010,average=950,referenceTime=int(time.time()))})
         data = self.m.view('holdings')
         row = data['rows'][0]
         self.assertEqual((row['unitCost'],row['netLow'],row['reference']),(525,959,950))
@@ -233,7 +233,7 @@ class MarketTests(LedgerCase):
         self.change('add',field='low',compare='lt',threshold=300)
         self.change('add',field='average',compare='gt',threshold=500)
         for price in [300,299,290,None,280,300,299]:
-            self.m.store({self.key:dict(low=price*100 if price else None,average=55500)})
+            self.m.store({self.key:dict(low=price*100 if price else None,average=55500,quoted=int(time.time()),referenceTime=int(time.time()))})
         self.assertEqual(self.m.status()['unread'],3)
         self.change('enable',id=1,enabled=False)
         for price in [40000,28000]:
@@ -261,7 +261,7 @@ class MarketTests(LedgerCase):
         self.assertEqual(self.m.items[self.key], original)
         self.assertEqual(self.m.view('watch')['rows'][0]['name'], original['name'])
 
-    def test_new_icons_are_atomic_shared_and_not_refetched(self):
+    def test_new_products_survive_partial_icon_failure_and_retry_only_missing(self):
         original = self.m.items[self.key]
         def entry(key, icon):
             return dict(original, key=key, name=key, icon=icon)
@@ -269,15 +269,15 @@ class MarketTests(LedgerCase):
                 ('bundle_999993',604), ('bundle_999994',999998)]}
         with patch.object(self.m.feed,'exterior',return_value=data), patch.object(
                 self.m.feed,'icon',side_effect=[b'one', Unavailable('中断')]):
-            with self.assertRaises(Unavailable):
-                self.m.sync(lambda msg:None)
-            self.assertFalse(self.m.items.keys() & data.keys())
-            self.assertFalse(self.m.conn.execute('SELECT 1 FROM images WHERE id=999997').fetchone())
+            info = self.m.sync(lambda msg:None)
+            self.assertEqual((info['added'],info['newIcons']),(4,1))
+            self.assertIn('待重试',info['noticeError'])
+            self.assertTrue(data.keys() <= self.m.items.keys())
         with patch.object(self.m.feed,'exterior',return_value=data), patch.object(
                 self.m.feed,'icon',side_effect=[b'one',b'two']) as icon:
             counts = self.m.sync(lambda msg:None)
-            self.assertEqual((counts['added'], counts['newIcons']), (4, 2))
-            self.assertEqual([call.args[0] for call in icon.call_args_list], [999997,999998])
+            self.assertEqual((counts['added'], counts['newIcons']), (0, 1))
+            self.assertEqual([call.args[0] for call in icon.call_args_list], [999998])
         other = Market(db.BASE_DIR)
         self.addCleanup(other.conn.close)
         data['bundle_999995'] = entry('bundle_999995',999997)

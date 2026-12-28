@@ -55,6 +55,7 @@ function updateBuyServerList(selectedServer = '') {
 }
 
 function openBuy(buy = null, prefill = null) {
+  $('buy-date').max = today();
   state.buyEditId = buy ? buy.id : null;
   state.buyEditData = buy || null;
   const sold = Number(buy?.sold_qty || 0);

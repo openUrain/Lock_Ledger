@@ -39,7 +39,7 @@ def sample(path):
             save_buy(conn, ids[index], name, price, qty, accounts[index][1], day(age), '预览示例')
 
         def sell(index, name, price, qty, age, fee=0):
-            plan = plan_sale(conn, ids[index], name, accounts[index][1], price, qty, fee)
+            plan = plan_sale(conn, ids[index], name, accounts[index][1], price, qty, fee, day(age))
             record_sale(conn, plan, day(age), '预览示例')
 
         for age, price in [(84,370), (57,498), (34,445), (21,550), (15,479), (12,608),
